@@ -7,8 +7,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 func processCreatedAt(pid int) (time.Time, bool) {
@@ -32,10 +30,8 @@ func processCreatedAt(pid int) (time.Time, bool) {
 	if err != nil {
 		return time.Time{}, false
 	}
-	clk, err := unix.Sysconf(unix.SC_CLK_TCK)
-	if err != nil || clk <= 0 {
-		return time.Time{}, false
-	}
+	// shortcut: Linux user-space HZ is 100 on every arch Go ships. Revisit if a port uses another tick rate.
+	const clk = 100
 	boot, ok := linuxBootUnix()
 	if !ok {
 		return time.Time{}, false
