@@ -234,10 +234,10 @@ func (a *AppModel) hitUpdate(x, y int) bool {
 	return updateHit(x, y, a.Width, a.updateBadgeStart, a.updateBadgeEnd, a.updateNoteStart, a.updateNoteLen)
 }
 
-func (a *AppModel) renameHost(host *sshconfig.HostConfig, newAlias string) {
+func (a *AppModel) renameHost(host *sshconfig.HostConfig, newAlias, newHost string) {
 	oldAlias := host.PrimaryAlias()
-	if err := sshconfig.UpdateHostAlias(host, newAlias); err != nil {
-		a.notify(fmt.Sprintf("Ошибка переименования: %v", err), true)
+	if err := sshconfig.UpdateHostAlias(host, newAlias, newHost); err != nil {
+		a.notify(fmt.Sprintf("Ошибка сохранения: %v", err), true)
 		return
 	}
 	newPrimary := host.PrimaryAlias()
@@ -250,7 +250,11 @@ func (a *AppModel) renameHost(host *sshconfig.HostConfig, newAlias string) {
 			}
 		}
 	}
-	a.notify(fmt.Sprintf("Хост переименован в '%s'", newPrimary), false)
+	addr := host.HostName
+	if addr == "" {
+		addr = newHost
+	}
+	a.notify(fmt.Sprintf("Сохранено: %s (%s)", newPrimary, addr), false)
 	_ = a.HostsView.Reload()
 }
 
@@ -894,10 +898,10 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 
 		case ModalRenameHost:
-			newAlias, closed := a.RenameModal.HandleMouse(msg, a.Width, a.Height)
+			newAlias, newHost, closed := a.RenameModal.HandleMouse(msg, a.Width, a.Height)
 			if closed {
 				if newAlias != "" {
-					a.renameHost(a.RenameModal.Host, newAlias)
+					a.renameHost(a.RenameModal.Host, newAlias, newHost)
 				}
 				a.ActiveModal = ModalNone
 				a.RenameModal = nil
@@ -1540,10 +1544,10 @@ func (a *AppModel) handleModalKey(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, cmd
 
 	case ModalRenameHost:
-		newAlias, closed, cmd := a.RenameModal.Update(msg)
+		newAlias, newHost, closed, cmd := a.RenameModal.Update(msg)
 		if closed {
 			if newAlias != "" {
-				a.renameHost(a.RenameModal.Host, newAlias)
+				a.renameHost(a.RenameModal.Host, newAlias, newHost)
 			}
 			a.ActiveModal = ModalNone
 			a.RenameModal = nil
@@ -1816,7 +1820,7 @@ func (a *AppModel) View() string {
 			{Key: "p", Label: "Проверить", Action: "check_all"},
 			{Key: "z", Label: archiveLabel, Action: "toggle_archive"},
 			{Key: "Z", Label: "Фильтр", Action: "cycle_archive_filter"},
-			{Key: "n", Label: "Псевдоним", Action: "rename"},
+			{Key: "n", Label: "Имя/IP", Action: "rename"},
 			{Key: "a", Label: "Добавить", Action: "add_host"},
 			{Key: "t", Label: "Тоннель", Action: "tunnel_host"},
 			{Key: "b", Label: "В фон", Action: "detach"},

@@ -159,7 +159,7 @@ func buildHelpContent(width int) string {
 	add("  " + keyStyle.Render("[p] или [c]       ") + descStyle.Render("Проверить доступность. При запуске это происходит само"))
 	add("  " + keyStyle.Render("[z]               ") + descStyle.Render("Отправить в «Отстойник» / Восстановить выбранный сервер"))
 	add("  " + keyStyle.Render("[Z]               ") + descStyle.Render("Сменить фильтр списка: [Активные] / [Отстойник] / [Все]"))
-	add("  " + keyStyle.Render("[n]               ") + descStyle.Render("Переименовать хост (задать удобный псевдоним в ~/.ssh/config)"))
+	add("  " + keyStyle.Render("[n]               ") + descStyle.Render("Имя и адрес хоста в ~/.ssh/config (ключ не меняется)"))
 	add("  " + keyStyle.Render("[d]               ") + descStyle.Render("Удалить выбранный хост из ~/.ssh/config"))
 	add("  " + keyStyle.Render("[a]               ") + descStyle.Render("Добавить новый SSH хост в ~/.ssh/config"))
 	add("  " + keyStyle.Render("[t]               ") + descStyle.Render("Быстро создать тоннель для выбранного сервера"))

@@ -162,7 +162,7 @@ func TestRenameKeepsHostInSameList(t *testing.T) {
 	store.SetArchived("germany2", true, "stale")
 	store.SetArchived(old, false, "")
 
-	if err := UpdateHostAlias(host, "germany2"); err != nil {
+	if err := UpdateHostAlias(host, "germany2", ""); err != nil {
 		t.Fatal(err)
 	}
 	store.Rename(old, host.PrimaryAlias())
@@ -209,7 +209,7 @@ func TestRenameDropsExtraPseudonyms(t *testing.T) {
 	if len(hosts) != 1 {
 		t.Fatalf("expected 1 host, got %d", len(hosts))
 	}
-	if err := UpdateHostAlias(hosts[0], "home"); err != nil {
+	if err := UpdateHostAlias(hosts[0], "home", ""); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadSSHConfig()
@@ -254,7 +254,7 @@ func TestRenameKnownHostsOnly(t *testing.T) {
 	if len(hosts) != 1 || !hosts[0].FromKnownHosts {
 		t.Fatalf("expected one known_hosts row, got %+v", hosts)
 	}
-	if err := UpdateHostAlias(hosts[0], "lab"); err != nil {
+	if err := UpdateHostAlias(hosts[0], "lab", ""); err != nil {
 		t.Fatal(err)
 	}
 	got, err := LoadSSHConfig()
@@ -270,6 +270,167 @@ func TestRenameKnownHostsOnly(t *testing.T) {
 	}
 	if !containsAlias(h.Aliases, "203.0.113.9") {
 		t.Fatalf("ip not on the Host line: %v", h.Aliases)
+	}
+}
+
+func TestRenameChangesAddressKeepsKey(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "" +
+		"Host other 10.9.9.9\n" +
+		"  HostName 10.9.9.9\n" +
+		"  User keep\n" +
+		"  IdentityFile ~/.ssh/id_other\n" +
+		"\n" +
+		"Host edge-west 192.0.2.14\n" +
+		"  HostName 192.0.2.14\n" +
+		"  User root\n" +
+		"  Port 2222\n" +
+		"  IdentityFile ~/.ssh/id_ed25519_example\n" +
+		"  ServerAliveInterval 30\n"
+	path := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(path, []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var host *HostConfig
+	for _, h := range hosts {
+		if h.PrimaryAlias() == "edge-west" {
+			host = h
+		}
+	}
+	if host == nil {
+		t.Fatal("target host not parsed")
+	}
+
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := UpdateHostAlias(host, "germany2", "203.0.113.10\nIdentityFile evil"); err == nil {
+		t.Fatal("newline in address was accepted")
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("rejected address change rewrote the config")
+	}
+
+	if err := UpdateHostAlias(host, "germany2", "203.0.113.10"); err != nil {
+		t.Fatal(err)
+	}
+	rawBytes, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(rawBytes)
+	if strings.Contains(raw, "192.0.2.14") {
+		t.Fatalf("old address kept:\n%s", raw)
+	}
+	if strings.Count(raw, "IdentityFile ~/.ssh/id_ed25519_example") != 1 {
+		t.Fatalf("key line changed:\n%s", raw)
+	}
+	if strings.Count(raw, "IdentityFile ~/.ssh/id_other") != 1 || !strings.Contains(raw, "Host other 10.9.9.9\n  HostName 10.9.9.9\n  User keep\n") {
+		t.Fatalf("other host changed:\n%s", raw)
+	}
+	if !strings.Contains(raw, "  User root\n  Port 2222\n") || !strings.Contains(raw, "  ServerAliveInterval 30\n") {
+		t.Fatalf("user, port, or option changed:\n%s", raw)
+	}
+
+	got, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var renamed *HostConfig
+	for _, h := range got {
+		if h.PrimaryAlias() == "germany2" {
+			renamed = h
+		}
+	}
+	if renamed == nil {
+		t.Fatalf("renamed host missing: %+v", got)
+	}
+	if renamed.HostName != "203.0.113.10" || !containsAlias(renamed.Aliases, "203.0.113.10") {
+		t.Fatalf("new address: aliases=%v hostname=%s", renamed.Aliases, renamed.HostName)
+	}
+	if renamed.User != "root" || renamed.Port != 2222 || renamed.IdentityFile != "~/.ssh/id_ed25519_example" {
+		t.Fatalf("key or login changed: %+v", renamed)
+	}
+	if renamed.Options["ServerAliveInterval"] != "30" {
+		t.Fatalf("option changed: %+v", renamed.Options)
+	}
+
+	if err := UpdateHostAlias(renamed, "germany2", "vpn.example.net"); err != nil {
+		t.Fatal(err)
+	}
+	got, err = LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	renamed = nil
+	for _, h := range got {
+		if h.PrimaryAlias() == "germany2" {
+			renamed = h
+		}
+	}
+	if renamed == nil || renamed.HostName != "vpn.example.net" || containsAlias(renamed.Aliases, "203.0.113.10") {
+		t.Fatalf("domain address: %+v", renamed)
+	}
+	if renamed.IdentityFile != "~/.ssh/id_ed25519_example" || renamed.User != "root" || renamed.Port != 2222 {
+		t.Fatalf("key changed with domain: %+v", renamed)
+	}
+}
+
+func TestRenameKnownHostAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kh := "203.0.113.9 ssh-ed25519 AAAA-test\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "known_hosts"), []byte(kh), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 1 || !hosts[0].FromKnownHosts {
+		t.Fatalf("expected one known_hosts row, got %+v", hosts)
+	}
+	if err := UpdateHostAlias(hosts[0], "lab", "198.51.100.8"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lab *HostConfig
+	for _, h := range got {
+		if h.PrimaryAlias() == "lab" {
+			lab = h
+		}
+	}
+	if lab == nil || lab.FromKnownHosts || lab.HostName != "198.51.100.8" || lab.IdentityFile != "" {
+		t.Fatalf("known-host address: %+v", got)
+	}
+	if containsAlias(lab.Aliases, "203.0.113.9") || !containsAlias(lab.Aliases, "198.51.100.8") {
+		t.Fatalf("aliases: %v", lab.Aliases)
 	}
 }
 

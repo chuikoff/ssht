@@ -70,6 +70,19 @@ func (h *HostConfig) PrimaryAlias() string {
 	return h.HostName
 }
 
+// Destination is the address ssh dials: HostName, otherwise an IP alias.
+func (h *HostConfig) Destination() string {
+	if h.HostName != "" {
+		return h.HostName
+	}
+	for _, a := range h.Aliases {
+		if isIP(a) {
+			return a
+		}
+	}
+	return ""
+}
+
 func isIP(s string) bool {
 	parts := strings.Split(s, ".")
 	if len(parts) != 4 {
@@ -680,11 +693,14 @@ func AppendHost(host *HostConfig) error {
 	return WriteAtomic(path, []byte(sb.String()), 0600)
 }
 
-// UpdateHostAlias renames the pseudonym of a host from the list.
+// UpdateHostAlias renames a host and, when newHost is set and different,
+// replaces its address. IdentityFile, User, Port and other lines stay.
+// An empty newHost leaves the address as it is.
 // A known_hosts-only row has no Host line; it is written into the config
 // instead of failing, otherwise the name never changes.
-func UpdateHostAlias(target *HostConfig, newAlias string) error {
+func UpdateHostAlias(target *HostConfig, newAlias, newHost string) error {
 	newAlias = strings.TrimSpace(newAlias)
+	newHost = strings.TrimSpace(newHost)
 	if newAlias == "" {
 		return fmt.Errorf("alias cannot be empty")
 	}
@@ -693,6 +709,15 @@ func UpdateHostAlias(target *HostConfig, newAlias string) error {
 	}
 	if err := sanitizeSSHValue("alias", newAlias); err != nil {
 		return err
+	}
+	changeAddr := newHost != "" && newHost != target.Destination()
+	if changeAddr {
+		if strings.ContainsAny(newHost, " \t") {
+			return fmt.Errorf("адрес не может содержать пробел")
+		}
+		if err := sanitizeSSHValue("HostName", newHost); err != nil {
+			return err
+		}
 	}
 
 	path, err := GetConfigPath()
@@ -723,41 +748,58 @@ func UpdateHostAlias(target *HostConfig, newAlias string) error {
 	if idx < 0 {
 		idx = loose
 	}
+	newAliases := renamedAliases(target, newAlias, newHost, changeAddr)
 	if idx < 0 {
-		if target.HostName == "" && len(target.Aliases) > 0 {
+		if !changeAddr && target.HostName == "" && len(target.Aliases) > 0 {
 			target.HostName = target.Aliases[0]
 		}
+		if changeAddr {
+			target.HostName = newHost
+		}
 		block := *target
-		block.Aliases = renamedAliases(target, newAlias)
+		block.Aliases = newAliases
 		block.FromKnownHosts = false
-		target.Aliases = block.Aliases
+		target.Aliases = newAliases
 		return AppendHost(&block)
 	}
 
 	var newLines []string
+	inBlock := false
 	for i, line := range lines {
-		if i != idx {
-			newLines = append(newLines, line)
+		if i == idx {
+			inBlock = true
+			indent := lineIndent(line)
+			newLines = append(newLines, fmt.Sprintf("%sHost %s", indent, strings.Join(newAliases, " ")))
+			if changeAddr {
+				newLines = append(newLines, indent+"  HostName "+newHost)
+				target.HostName = newHost
+			} else if target.HostName == "" && len(target.Aliases) > 0 && target.Aliases[0] != newAlias {
+				// The alias used to be the destination. Keep it as HostName or the connection address is lost.
+				newLines = append(newLines, fmt.Sprintf("%s  HostName %s", indent, target.Aliases[0]))
+				target.HostName = target.Aliases[0]
+			}
 			continue
 		}
-		newAliases := renamedAliases(target, newAlias)
-		indent := lineIndent(line)
-		newLines = append(newLines, fmt.Sprintf("%sHost %s", indent, strings.Join(newAliases, " ")))
-		// The alias used to be the destination. Keep it as HostName or the connection address is lost.
-		if target.HostName == "" && len(target.Aliases) > 0 && target.Aliases[0] != newAlias {
-			newLines = append(newLines, fmt.Sprintf("%s  HostName %s", indent, target.Aliases[0]))
-			target.HostName = target.Aliases[0]
+		if inBlock && len(hostLineAliases(line)) > 0 {
+			inBlock = false
 		}
-		target.Aliases = newAliases
+		if inBlock && changeAddr {
+			if key, _ := sshKeyAndFields(line); key == "hostname" {
+				continue
+			}
+		}
+		newLines = append(newLines, line)
 	}
+	target.Aliases = newAliases
 
 	backupConfigFile(path, content)
 	return WriteAtomic(path, []byte(strings.Join(newLines, "\n")), 0600)
 }
 
 // renamedAliases is the Host token list after a rename.
-// Old pseudonyms are removed. IP tokens stay so the row does not split off into known_hosts.
-func renamedAliases(target *HostConfig, newAlias string) []string {
+// Old pseudonyms are removed. An unchanged address keeps its IP token so the
+// row does not split off into known_hosts. A new address replaces that token.
+func renamedAliases(target *HostConfig, newAlias, newHost string, changeAddr bool) []string {
 	var out []string
 	seen := map[string]bool{}
 	add := func(a string) {
@@ -768,6 +810,13 @@ func renamedAliases(target *HostConfig, newAlias string) []string {
 		out = append(out, a)
 	}
 	add(newAlias)
+	if changeAddr {
+		// shortcut: the old IP is removed, so known_hosts can show it as its own row. Drop that known_hosts line if the extra row is unwanted.
+		if isIP(newHost) {
+			add(newHost)
+		}
+		return out
+	}
 	for _, a := range target.Aliases {
 		if isIP(a) {
 			add(a)
