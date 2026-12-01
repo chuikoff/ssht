@@ -47,6 +47,17 @@ Host 192.0.2.13 edge-west
 	}
 }
 
+func TestGetReturnsCopy(t *testing.T) {
+	store := NewMetadataStoreWithPath(filepath.Join(t.TempDir(), "meta.json"))
+	store.SetStatus("h", StatusOnline, 12, "")
+	got := store.Get("h")
+	got.Status = StatusOffline
+	got.LatencyMs = 0
+	if store.Get("h").Status != StatusOnline || store.Get("h").LatencyMs != 12 {
+		t.Fatal("Get returned the live metadata record")
+	}
+}
+
 func TestFormatLastConnected(t *testing.T) {
 	if FormatLastConnected(nil) != "Никогда" {
 		t.Errorf("Expected 'Никогда', got %s", FormatLastConnected(nil))
@@ -178,6 +189,90 @@ func TestRenameKeepsHostInSameList(t *testing.T) {
 	}
 }
 
+func TestRenameDropsExtraPseudonyms(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "Host Cabin cabin 192.0.2.15\n  HostName 192.0.2.15\n  User alice\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 1 {
+		t.Fatalf("expected 1 host, got %d", len(hosts))
+	}
+	if err := UpdateHostAlias(hosts[0], "home"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("host disappeared, got %d", len(got))
+	}
+	h := got[0]
+	if h.PrimaryAlias() != "home" || h.DisplayName() != "home" {
+		t.Fatalf("primary = %q aliases=%v", h.PrimaryAlias(), h.Aliases)
+	}
+	if containsAlias(h.Aliases, "Cabin") || containsAlias(h.Aliases, "cabin") {
+		t.Fatalf("old names kept: %v", h.Aliases)
+	}
+	if h.HostName != "192.0.2.15" || !containsAlias(h.Aliases, "192.0.2.15") {
+		t.Fatalf("ip dropped: aliases=%v hostname=%s", h.Aliases, h.HostName)
+	}
+}
+
+func TestRenameKnownHostsOnly(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kh := "203.0.113.9 ssh-ed25519 AAAA-test\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "known_hosts"), []byte(kh), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	hosts, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hosts) != 1 || !hosts[0].FromKnownHosts {
+		t.Fatalf("expected one known_hosts row, got %+v", hosts)
+	}
+	if err := UpdateHostAlias(hosts[0], "lab"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSSHConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("expected 1 host after rename, got %d", len(got))
+	}
+	h := got[0]
+	if h.FromKnownHosts || h.PrimaryAlias() != "lab" || h.HostName != "203.0.113.9" {
+		t.Fatalf("known=%v primary=%q host=%q aliases=%v", h.FromKnownHosts, h.PrimaryAlias(), h.HostName, h.Aliases)
+	}
+	if !containsAlias(h.Aliases, "203.0.113.9") {
+		t.Fatalf("ip not on the Host line: %v", h.Aliases)
+	}
+}
+
 func containsAlias(aliases []string, want string) bool {
 	for _, a := range aliases {
 		if a == want {
@@ -291,6 +386,12 @@ func TestCRLFAndDangerousDirectives(t *testing.T) {
 	}
 	if err := AppendHost(h3); err == nil {
 		t.Errorf("Expected wildcard host rejection for h3")
+	}
+
+	for _, key := range []string{"KnownHostsCommand", "PKCS11Provider", "SecurityKeyProvider", "StrictHostKeyChecking"} {
+		if !IsDangerousOption(key) {
+			t.Errorf("directive %s should be rejected", key)
+		}
 	}
 }
 

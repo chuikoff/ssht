@@ -94,3 +94,34 @@ func TestExportAndImport(t *testing.T) {
 		t.Errorf("Exported tunnel was not found after import")
 	}
 }
+
+func TestImportMergeAssignsEmptyIDs(t *testing.T) {
+	dir := t.TempDir()
+	store := tunnel.NewTunnelStoreWithPath(filepath.Join(dir, "tunnels.json"))
+	mgr, err := tunnel.NewManagerWithStore(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mgr.Close() })
+	meta := sshconfig.NewMetadataStoreWithPath(filepath.Join(dir, "meta.json"))
+
+	raw := []byte(`{"version":"1.0.0","tunnels":[
+		{"name":"a","type":"local","host":"h","local_port":1},
+		{"name":"b","type":"local","host":"h","local_port":2}
+	]}`)
+	path := filepath.Join(dir, "backup.json")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Import(path, mgr, meta, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TunnelsImported != 2 {
+		t.Fatalf("imported %d, want 2", res.TunnelsImported)
+	}
+	got := mgr.GetTunnels()
+	if len(got) != 2 || got[0].ID == "" || got[1].ID == "" || got[0].ID == got[1].ID {
+		t.Fatalf("ids = %q %q", got[0].ID, got[1].ID)
+	}
+}

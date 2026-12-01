@@ -509,12 +509,16 @@ func mergeKnownHosts(config, known []*HostConfig) []*HostConfig {
 
 // DangerousDirectives contains directives that could lead to arbitrary execution or unexpected inclusion.
 var DangerousDirectives = map[string]bool{
-	"proxycommand":       true,
-	"localcommand":       true,
-	"remotecommand":      true,
-	"permitlocalcommand": true,
-	"include":            true,
-	"match":              true,
+	"proxycommand":          true,
+	"localcommand":          true,
+	"remotecommand":         true,
+	"permitlocalcommand":    true,
+	"include":               true,
+	"match":                 true,
+	"knownhostscommand":     true,
+	"pkcs11provider":        true,
+	"securitykeyprovider":   true,
+	"stricthostkeychecking": true,
 }
 
 // IsDangerousOption checks whether an SSH directive key is risky.
@@ -676,11 +680,16 @@ func AppendHost(host *HostConfig) error {
 	return WriteAtomic(path, []byte(sb.String()), 0600)
 }
 
-// UpdateHostAlias renames/adds an alias to an existing host in ~/.ssh/config.
+// UpdateHostAlias renames the pseudonym of a host from the list.
+// A known_hosts-only row has no Host line; it is written into the config
+// instead of failing, otherwise the name never changes.
 func UpdateHostAlias(target *HostConfig, newAlias string) error {
 	newAlias = strings.TrimSpace(newAlias)
 	if newAlias == "" {
 		return fmt.Errorf("alias cannot be empty")
+	}
+	if strings.ContainsAny(newAlias, " \t") {
+		return fmt.Errorf("псевдоним не может содержать пробел")
 	}
 	if err := sanitizeSSHValue("alias", newAlias); err != nil {
 		return err
@@ -692,95 +701,133 @@ func UpdateHostAlias(target *HostConfig, newAlias string) error {
 	}
 
 	content, err := os.ReadFile(path)
-	if err != nil {
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 
 	lines := strings.Split(string(content), "\n")
+	exact, loose := -1, -1
+	for i, line := range lines {
+		aliases := hostLineAliases(line)
+		if len(aliases) == 0 {
+			continue
+		}
+		if exact < 0 && sameAliasList(aliases, target.Aliases) {
+			exact = i
+		}
+		if loose < 0 && aliasListed(aliases, target.PrimaryAlias()) {
+			loose = i
+		}
+	}
+	idx := exact
+	if idx < 0 {
+		idx = loose
+	}
+	if idx < 0 {
+		if target.HostName == "" && len(target.Aliases) > 0 {
+			target.HostName = target.Aliases[0]
+		}
+		block := *target
+		block.Aliases = renamedAliases(target, newAlias)
+		block.FromKnownHosts = false
+		target.Aliases = block.Aliases
+		return AppendHost(&block)
+	}
+
 	var newLines []string
-	matched := false
-
-	targetMatch := func(line string) bool {
-		trimmed := strings.TrimSpace(line)
-		fields := strings.Fields(trimmed)
-		if len(fields) < 2 || strings.ToLower(fields[0]) != "host" {
-			return false
-		}
-		currAliases := fields[1:]
-		if len(currAliases) != len(target.Aliases) {
-			return false
-		}
-		for i, a := range currAliases {
-			if a != target.Aliases[i] {
-				return false
-			}
-		}
-		return true
-	}
-
-	for _, line := range lines {
-		if !matched && targetMatch(line) {
-			matched = true
-			// Drop only the old pseudonym. IP tokens stay on the Host line,
-			// otherwise `ssh user@ip` misses this block and the row vanishes into known_hosts.
-			var newAliases []string
-			seen := map[string]bool{}
-			add := func(a string) {
-				if a == "" || seen[a] {
-					return
-				}
-				seen[a] = true
-				newAliases = append(newAliases, a)
-			}
-			replaced := false
-			for _, a := range target.Aliases {
-				if !replaced && !isIP(a) {
-					add(newAlias)
-					replaced = true
-					continue
-				}
-				add(a)
-			}
-			if !replaced && !seen[newAlias] {
-				newAliases = append([]string{newAlias}, newAliases...)
-			}
-
-			// Preserve leading indentation if any
-			indent := ""
-			for _, r := range line {
-				if r == ' ' || r == '\t' {
-					indent += string(r)
-				} else {
-					break
-				}
-			}
-
-			newLines = append(newLines, fmt.Sprintf("%sHost %s", indent, strings.Join(newAliases, " ")))
-
-			// If target host had no explicit HostName directive, its original alias (e.g. IP) served as destination.
-			// When renaming, inject explicit "HostName <old-target>" so the connection IP/address is never lost!
-			if target.HostName == "" && len(target.Aliases) > 0 {
-				oldTarget := target.Aliases[0]
-				if oldTarget != newAlias {
-					newLines = append(newLines, fmt.Sprintf("%s  HostName %s", indent, oldTarget))
-					target.HostName = oldTarget
-				}
-			}
-
-			target.Aliases = newAliases
-		} else {
+	for i, line := range lines {
+		if i != idx {
 			newLines = append(newLines, line)
+			continue
 		}
-	}
-
-	if !matched {
-		return fmt.Errorf("host not found in config")
+		newAliases := renamedAliases(target, newAlias)
+		indent := lineIndent(line)
+		newLines = append(newLines, fmt.Sprintf("%sHost %s", indent, strings.Join(newAliases, " ")))
+		// The alias used to be the destination. Keep it as HostName or the connection address is lost.
+		if target.HostName == "" && len(target.Aliases) > 0 && target.Aliases[0] != newAlias {
+			newLines = append(newLines, fmt.Sprintf("%s  HostName %s", indent, target.Aliases[0]))
+			target.HostName = target.Aliases[0]
+		}
+		target.Aliases = newAliases
 	}
 
 	backupConfigFile(path, content)
+	return WriteAtomic(path, []byte(strings.Join(newLines, "\n")), 0600)
+}
 
-	output := strings.Join(newLines, "\n")
-	return WriteAtomic(path, []byte(output), 0600)
+// renamedAliases is the Host token list after a rename.
+// Old pseudonyms are removed. IP tokens stay so the row does not split off into known_hosts.
+func renamedAliases(target *HostConfig, newAlias string) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(a string) {
+		if a == "" || seen[a] {
+			return
+		}
+		seen[a] = true
+		out = append(out, a)
+	}
+	add(newAlias)
+	for _, a := range target.Aliases {
+		if isIP(a) {
+			add(a)
+		}
+	}
+	if isIP(target.HostName) {
+		add(target.HostName)
+	}
+	return out
+}
+
+func hostLineAliases(line string) []string {
+	key, fields := sshKeyAndFields(line)
+	if key != "host" || len(fields) < 2 {
+		return nil
+	}
+	var aliases []string
+	for _, a := range fields[1:] {
+		a = unquoteSSH(a)
+		if a != "" {
+			aliases = append(aliases, a)
+		}
+	}
+	return aliases
+}
+
+func sameAliasList(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func aliasListed(aliases []string, want string) bool {
+	if want == "" {
+		return false
+	}
+	for _, a := range aliases {
+		if a == want {
+			return true
+		}
+	}
+	return false
+}
+
+func lineIndent(line string) string {
+	var indent string
+	for _, r := range line {
+		if r == ' ' || r == '\t' {
+			indent += string(r)
+			continue
+		}
+		break
+	}
+	return indent
 }
 
 // DeleteHost removes a host entry and its directives from ~/.ssh/config.

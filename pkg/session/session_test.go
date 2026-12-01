@@ -35,6 +35,11 @@ func TestKeyToBytes(t *testing.T) {
 			expected: []byte{0x1b, 'x'},
 		},
 		{
+			name:     "AltGr symbol is not meta",
+			msg:      tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'@'}, Alt: true},
+			expected: []byte{'@'},
+		},
+		{
 			name:     "Up arrow",
 			msg:      tea.KeyMsg{Type: tea.KeyUp},
 			expected: []byte("\x1b[A"),
@@ -155,6 +160,19 @@ func TestSelectionAndExtraction(t *testing.T) {
 	rendered := RenderVTWithSelection(term, sel, 0)
 	if !strings.Contains(rendered, "\033[7m") {
 		t.Errorf("RenderVTWithSelection should contain reverse ANSI code for selection highlight")
+	}
+}
+
+func TestSSHArgs(t *testing.T) {
+	got := sshArgs("pi")
+	want := []string{"-o", "IdentitiesOnly=yes", "--", "pi"}
+	if len(got) != len(want) {
+		t.Fatalf("sshArgs() = %q, want %q", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("sshArgs() = %q, want %q", got, want)
+		}
 	}
 }
 

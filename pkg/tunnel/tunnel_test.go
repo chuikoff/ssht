@@ -27,19 +27,26 @@ func TestTunnelSpecs(t *testing.T) {
 	}
 
 	remoteTun := &Tunnel{
-		ID:          "456",
-		Name:        "Web Hook",
-		Type:        TypeRemote,
-		Host:        "remote-vps",
-		RemotePort:  8080,
-		RemoteHost:  "127.0.0.1",
-		LocalPort:   3000,
+		ID:         "456",
+		Name:       "Web Hook",
+		Type:       TypeRemote,
+		Host:       "remote-vps",
+		RemotePort: 8080,
+		RemoteHost: "127.0.0.1",
+		LocalPort:  3000,
 	}
 	if remoteTun.ForwardFlag() != "-R" {
 		t.Errorf("Expected -R, got %s", remoteTun.ForwardFlag())
 	}
 	if remoteTun.ForwardSpec() != "8080:127.0.0.1:3000" {
 		t.Errorf("Unexpected remote spec: %s", remoteTun.ForwardSpec())
+	}
+	remoteTun.BindAddress = "0.0.0.0"
+	if remoteTun.ForwardSpec() != "0.0.0.0:8080:127.0.0.1:3000" {
+		t.Errorf("Unexpected remote bind spec: %s", remoteTun.ForwardSpec())
+	}
+	if probeHost("0.0.0.0") != "127.0.0.1" || probeHost("::") != "127.0.0.1" || probeHost("10.0.0.1") != "10.0.0.1" {
+		t.Fatalf("probeHost mismatch: %q %q %q", probeHost("0.0.0.0"), probeHost("::"), probeHost("10.0.0.1"))
 	}
 
 	dynamicTun := &Tunnel{
@@ -124,6 +131,57 @@ func TestRunningTracker(t *testing.T) {
 	if len(records) != 0 {
 		t.Fatalf("Expected 0 records after Remove, got %d", len(records))
 	}
+}
+
+func TestRecordedProcessMatchesCurrentPID(t *testing.T) {
+	pid := os.Getpid()
+	if !isRecordedProcess(pid, time.Now()) {
+		t.Fatal("current process should match a stamp taken now")
+	}
+	if isRecordedProcess(pid, time.Now().Add(-time.Hour)) {
+		t.Fatal("current process must not match a stamp from an hour ago")
+	}
+	if isRecordedProcess(99999999, time.Now()) {
+		t.Fatal("dead pid matched")
+	}
+}
+
+func TestToggleStopsReconnecting(t *testing.T) {
+	mgr := testManager(t)
+	tun := &Tunnel{ID: "t1", Name: "n", Type: TypeLocal, Host: "h", LocalPort: 9, AutoReconnect: true}
+	if err := mgr.AddTunnel(tun); err != nil {
+		t.Fatal(err)
+	}
+	mgr.mu.Lock()
+	for _, item := range mgr.tunnels {
+		if item.ID == "t1" {
+			item.Status = StatusReconnecting
+		}
+	}
+	mgr.mu.Unlock()
+
+	if err := mgr.ToggleTunnel("t1"); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.FindTunnel("t1").Status != StatusInactive {
+		t.Fatalf("status %s, want INACTIVE", mgr.FindTunnel("t1").Status)
+	}
+	if err := mgr.startTunnel("t1", false); err != nil {
+		t.Fatal(err)
+	}
+	if mgr.FindTunnel("t1").Status == StatusActive || mgr.FindTunnel("t1").Status == StatusStarting {
+		t.Fatal("auto retry started a tunnel the user stopped")
+	}
+}
+
+func testManager(t *testing.T) *Manager {
+	t.Helper()
+	mgr, err := NewManagerWithStore(NewTunnelStoreWithPath(filepath.Join(t.TempDir(), "tunnels.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mgr.Close() })
+	return mgr
 }
 
 func TestGetLogNoDeadlock(t *testing.T) {

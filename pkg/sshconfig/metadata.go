@@ -120,12 +120,21 @@ func (s *MetadataStore) Get(key string) *HostMeta {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if meta, exists := s.Data[key]; exists {
-		return meta
+	meta, exists := s.Data[key]
+	if !exists || meta == nil {
+		return &HostMeta{Status: StatusUnknown}
 	}
-	meta := &HostMeta{Status: StatusUnknown}
-	s.Data[key] = meta
-	return meta
+	// Copy under the lock. The hosts table reads this while ping updates the live record.
+	cp := *meta
+	if meta.LastConnected != nil {
+		t := *meta.LastConnected
+		cp.LastConnected = &t
+	}
+	if meta.ArchivedAt != nil {
+		t := *meta.ArchivedAt
+		cp.ArchivedAt = &t
+	}
+	return &cp
 }
 
 func (s *MetadataStore) RecordConnection(key string) {

@@ -14,12 +14,12 @@ import (
 
 // BackupPackage contains all persistent configuration and metadata.
 type BackupPackage struct {
-	Version      string                         `json:"version"`
-	CreatedAt    time.Time                      `json:"created_at"`
-	Description  string                         `json:"description,omitempty"`
-	Tunnels      []*tunnel.Tunnel               `json:"tunnels"`
+	Version       string                         `json:"version"`
+	CreatedAt     time.Time                      `json:"created_at"`
+	Description   string                         `json:"description,omitempty"`
+	Tunnels       []*tunnel.Tunnel               `json:"tunnels"`
 	HostsMetadata map[string]*sshconfig.HostMeta `json:"hosts_metadata"`
-	HostsConfig  []*sshconfig.HostConfig        `json:"hosts_config,omitempty"`
+	HostsConfig   []*sshconfig.HostConfig        `json:"hosts_config,omitempty"`
 }
 
 // DefaultBackupPath returns a timestamped backup path in user's home directory.
@@ -109,19 +109,25 @@ func Import(sourcePath string, tm *tunnel.Manager, ms *sshconfig.MetadataStore, 
 
 	// 1. Restore Tunnels
 	if overwrite {
+		// Replacement must drop listeners that belong to the previous list.
+		tm.StopAll()
 		var newTunnels []*tunnel.Tunnel
 		seen := make(map[string]bool)
 		for _, t := range pkg.Tunnels {
+			if t == nil {
+				continue
+			}
 			if strings.ContainsAny(t.Host, "\r\n") || strings.ContainsAny(t.Name, "\r\n") ||
 				strings.ContainsAny(t.RemoteHost, "\r\n") || strings.ContainsAny(t.BindAddress, "\r\n") {
 				continue
 			}
-			if t.ID != "" && seen[t.ID] {
+			if t.ID == "" {
+				t.ID = tunnel.GenerateID()
+			}
+			if seen[t.ID] {
 				continue
 			}
-			if t.ID != "" {
-				seen[t.ID] = true
-			}
+			seen[t.ID] = true
 			t.Status = tunnel.StatusInactive
 			t.PID = 0
 			newTunnels = append(newTunnels, t)
@@ -135,9 +141,15 @@ func Import(sourcePath string, tm *tunnel.Manager, ms *sshconfig.MetadataStore, 
 			tunnelMap[t.ID] = true
 		}
 		for _, t := range pkg.Tunnels {
+			if t == nil {
+				continue
+			}
 			if strings.ContainsAny(t.Host, "\r\n") || strings.ContainsAny(t.Name, "\r\n") ||
 				strings.ContainsAny(t.RemoteHost, "\r\n") || strings.ContainsAny(t.BindAddress, "\r\n") {
 				continue
+			}
+			if t.ID == "" {
+				t.ID = tunnel.GenerateID()
 			}
 			if !tunnelMap[t.ID] {
 				t.Status = tunnel.StatusInactive

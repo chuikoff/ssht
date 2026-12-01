@@ -44,7 +44,7 @@ func (r *RunningTracker) Load() map[string]RunningTunnelRecord {
 	records := r.loadLocked()
 	changed := false
 	for id, rec := range records {
-		if !isProcessAlive(rec.PID) {
+		if !isRecordedProcess(rec.PID, rec.StartedAt) {
 			delete(records, id)
 			changed = true
 		}
@@ -103,10 +103,5 @@ func (r *RunningTracker) saveLocked(records map[string]RunningTunnelRecord) erro
 	if err != nil {
 		return err
 	}
-	tmpFile := r.filePath + ".tmp"
-	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
-		return err
-	}
-	_ = os.Remove(r.filePath)
-	return os.Rename(tmpFile, r.filePath)
+	return writeFileAtomic(r.filePath, data)
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,14 +38,14 @@ const (
 type Tunnel struct {
 	ID            string     `json:"id"`
 	Name          string     `json:"name"`
-	Type          TunnelType `json:"type"`          // "local", "remote", "dynamic"
-	Host          string     `json:"host"`          // SSH host alias from ~/.ssh/config or user@ip
-	BindAddress   string     `json:"bind_address"`  // Optional bind address, default 127.0.0.1
+	Type          TunnelType `json:"type"`         // "local", "remote", "dynamic"
+	Host          string     `json:"host"`         // SSH host alias from ~/.ssh/config or user@ip
+	BindAddress   string     `json:"bind_address"` // Optional bind address, default 127.0.0.1
 	LocalPort     int        `json:"local_port"`
-	RemoteHost    string     `json:"remote_host"`   // Destination host for local forward (e.g. localhost)
-	RemotePort    int        `json:"remote_port"`   // Destination port
-	AutoStart     bool       `json:"auto_start"`    // Start automatically when manager opens
-	AutoReconnect bool       `json:"auto_reconnect"`// Automatically reconnect on connection drop
+	RemoteHost    string     `json:"remote_host"`    // Destination host for local forward (e.g. localhost)
+	RemotePort    int        `json:"remote_port"`    // Destination port
+	AutoStart     bool       `json:"auto_start"`     // Start automatically when manager opens
+	AutoReconnect bool       `json:"auto_reconnect"` // Automatically reconnect on connection drop
 	Description   string     `json:"description"`
 
 	// Runtime fields (not persisted)
@@ -130,7 +131,16 @@ func (t *Tunnel) ForwardSpec() string {
 		if local == "" {
 			local = "127.0.0.1"
 		}
-		return fmt.Sprintf("%d:%s:%d", t.RemotePort, local, t.LocalPort)
+		spec := fmt.Sprintf("%d:%s:%d", t.RemotePort, local, t.LocalPort)
+		// 127.0.0.1 is ssh's default remote bind. Any other address must be explicit.
+		if bind != "" && bind != "127.0.0.1" {
+			host := bind
+			if strings.Contains(host, ":") && !strings.HasPrefix(host, "[") {
+				host = "[" + host + "]"
+			}
+			spec = host + ":" + spec
+		}
+		return spec
 	case TypeDynamic:
 		return fmt.Sprintf("%s:%d", bind, t.LocalPort)
 	default:
@@ -138,16 +148,22 @@ func (t *Tunnel) ForwardSpec() string {
 	}
 }
 
+// probeHost is the address a local check can dial.
+// Listening on 0.0.0.0 or :: still accepts connections on 127.0.0.1.
+// Windows rejects a dial to 0.0.0.0 itself.
+func probeHost(bind string) string {
+	if bind == "" || bind == "0.0.0.0" || bind == "::" || bind == "[::]" {
+		return "127.0.0.1"
+	}
+	return bind
+}
+
 // IsPortListening checks if the local port is accepting connections.
 func (t *Tunnel) IsPortListening() bool {
 	if t.LocalPort <= 0 {
 		return false
 	}
-	bind := t.BindAddress
-	if bind == "" {
-		bind = "127.0.0.1"
-	}
-	addr := fmt.Sprintf("%s:%d", bind, t.LocalPort)
+	addr := net.JoinHostPort(probeHost(t.BindAddress), strconv.Itoa(t.LocalPort))
 	conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
 	if err != nil {
 		return false
@@ -236,10 +252,37 @@ func (s *TunnelStore) Save(tunnels []*Tunnel) error {
 	if err != nil {
 		return err
 	}
-	tmpFile := fmt.Sprintf("%s.tmp.%d", s.filePath, time.Now().UnixNano())
-	if err := os.WriteFile(tmpFile, data, 0600); err != nil {
+	return writeFileAtomic(s.filePath, data)
+}
+
+// writeFileAtomic replaces path only after the temp file is flushed.
+// Rename is attempted first so a crash cannot leave the destination deleted.
+func writeFileAtomic(path string, data []byte) error {
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", path, os.Getpid(), time.Now().UnixNano())
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0600)
+	if err != nil {
 		return err
 	}
-	_ = os.Remove(s.filePath)
-	return os.Rename(tmpFile, s.filePath)
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(path)
+		if err2 := os.Rename(tmp, path); err2 != nil {
+			_ = os.Remove(tmp)
+			return err2
+		}
+	}
+	return nil
 }

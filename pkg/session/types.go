@@ -27,15 +27,15 @@ const (
 
 // Session represents a single embedded SSH or shell session.
 type Session struct {
-	ID           string
-	Alias        string
-	Target       string
-	PTY          PTYDevice
-	VT           vt.Terminal
-	ScrollOffset int
-	StartedAt    time.Time
-	ConnectedAt  time.Time
-	ExitCode     int
+	ID                string
+	Alias             string
+	Target            string
+	PTY               PTYDevice
+	VT                vt.Terminal
+	ScrollOffset      int
+	StartedAt         time.Time
+	ConnectedAt       time.Time
+	ExitCode          int
 	State             SessionState
 	Closed            bool
 	connectedReported bool
@@ -146,7 +146,7 @@ func KeyToBytes(k tea.KeyMsg) []byte {
 	switch k.Type {
 	case tea.KeyRunes:
 		b := []byte(string(k.Runes))
-		if k.Alt {
+		if altSendsEscape(k) {
 			return append([]byte{0x1b}, b...)
 		}
 		return b
@@ -204,11 +204,25 @@ func KeyToBytes(k tea.KeyMsg) []byte {
 	default:
 		if len(k.Runes) > 0 {
 			b := []byte(string(k.Runes))
-			if k.Alt {
+			if altSendsEscape(k) {
 				return append([]byte{0x1b}, b...)
 			}
 			return b
 		}
 		return nil
 	}
+}
+
+// altSendsEscape reports whether Alt should be encoded as ESC (meta).
+// shortcut: Alt+punctuation is sent as the character itself. Windows AltGr arrives as Alt+symbol, and an ESC prefix makes ssh reject the password. ASCII letters stay meta (Alt+x).
+func altSendsEscape(k tea.KeyMsg) bool {
+	if !k.Alt || len(k.Runes) == 0 {
+		return false
+	}
+	for _, r := range k.Runes {
+		if r < 'A' || (r > 'Z' && r < 'a') || r > 'z' {
+			return false
+		}
+	}
+	return true
 }

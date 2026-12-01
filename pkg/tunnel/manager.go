@@ -4,9 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -14,12 +14,29 @@ import (
 	"time"
 )
 
+// logBuf is the stderr capture for one ssh process.
+// ssh writes it while the UI and the exit watcher read it.
+type logBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 // ActiveProcess holds the running command and captured logs.
 type ActiveProcess struct {
-	Cmd       *exec.Cmd
-	StderrBuf *bytes.Buffer
-	LogLines  []string
-	mu        sync.Mutex
+	Cmd    *exec.Cmd
+	stderr *logBuf
 }
 
 // Manager orchestrates tunnel lifecycle and persistence.
@@ -50,7 +67,7 @@ func NewManagerWithStore(store *TunnelStore) (*Manager, error) {
 		return nil, err
 	}
 
-	running := NewRunningTracker()
+	running := NewRunningTrackerWithPath(filepath.Join(filepath.Dir(store.filePath), "ssht_running.json"))
 
 	m := &Manager{
 		store:             store,
@@ -75,17 +92,24 @@ func NewManagerWithStore(store *TunnelStore) (*Manager, error) {
 func (m *Manager) syncRunningStateLocked() {
 	records := m.running.Load()
 	for _, t := range m.tunnels {
-		if rec, ok := records[t.ID]; ok && isProcessAlive(rec.PID) {
+		if rec, ok := records[t.ID]; ok && isRecordedProcess(rec.PID, rec.StartedAt) {
 			t.Status = StatusActive
 			t.PID = rec.PID
 			t.StartedAt = rec.StartedAt
-		} else {
-			if _, localRunning := m.processes[t.ID]; !localRunning {
-				if t.Status == StatusActive {
-					t.Status = StatusInactive
-					t.PID = 0
-				}
-			}
+			continue
+		}
+		if _, localRunning := m.processes[t.ID]; localRunning {
+			continue
+		}
+		// Inherited ssh exited. A local waiter handles its own reconnect.
+		if t.Status == StatusActive && t.AutoReconnect && !m.userStopped[t.ID] {
+			t.Status = StatusReconnecting
+			t.PID = 0
+			continue
+		}
+		if t.Status == StatusActive {
+			t.Status = StatusInactive
+			t.PID = 0
 		}
 	}
 }
@@ -99,7 +123,8 @@ func (m *Manager) Close() {
 	}
 }
 
-// runWatchdog detects system sleep/resume and monitors tunnel socket health.
+// runWatchdog restarts inherited tunnels after they exit, and restarts
+// listeners that died while the machine was asleep.
 func (m *Manager) runWatchdog() {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
@@ -110,25 +135,40 @@ func (m *Manager) runWatchdog() {
 		case <-m.stopWatchdog:
 			return
 		case now := <-ticker.C:
-			// If tick interval was significantly delayed (> 12 seconds), system was asleep
-			if now.Sub(lastTick) > 12*time.Second {
-				m.mu.Lock()
-				m.syncRunningStateLocked()
-				for _, t := range m.tunnels {
-					if t.Status == StatusActive && t.Type != TypeRemote {
-						if !t.IsPortListening() {
-							id := t.ID
-							go func(tunID string) {
-								_ = m.StopTunnel(tunID)
-								time.Sleep(500 * time.Millisecond)
-								_ = m.StartTunnel(tunID)
-							}(id)
-						}
-					}
-				}
-				m.mu.Unlock()
-			}
+			woke := now.Sub(lastTick) > 12*time.Second
 			lastTick = now
+
+			m.mu.Lock()
+			m.syncRunningStateLocked()
+			var inherited []string
+			var sleepy []Tunnel
+			for _, t := range m.tunnels {
+				if m.userStopped[t.ID] {
+					continue
+				}
+				// attempts > 0 means the process waiter already scheduled a retry.
+				if t.Status == StatusReconnecting && m.reconnectAttempts[t.ID] == 0 {
+					inherited = append(inherited, t.ID)
+					continue
+				}
+				if woke && t.Status == StatusActive && t.Type != TypeRemote {
+					sleepy = append(sleepy, *t)
+				}
+			}
+			m.mu.Unlock()
+
+			for i := range sleepy {
+				if !sleepy[i].IsPortListening() {
+					_ = m.StopTunnel(sleepy[i].ID)
+					time.Sleep(500 * time.Millisecond)
+					_ = m.StartTunnel(sleepy[i].ID)
+				}
+			}
+			for _, id := range inherited {
+				_ = m.startTunnel(id, false)
+			}
+			// Restart work can take longer than one tick. Don't treat that delay as machine sleep.
+			lastTick = time.Now()
 		}
 	}
 }
@@ -211,7 +251,7 @@ func (m *Manager) UpdateTunnel(t *Tunnel) error {
 	for i, existing := range m.tunnels {
 		if existing.ID == t.ID {
 			if proc, ok := m.processes[t.ID]; ok && proc.Cmd != nil && proc.Cmd.Process != nil {
-				killProcess(proc.Cmd.Process.Pid)
+				killProcess(proc.Cmd.Process.Pid, existing.StartedAt)
 				delete(m.processes, t.ID)
 			}
 			m.running.Remove(t.ID)
@@ -228,8 +268,15 @@ func (m *Manager) DeleteTunnel(id string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	var startedAt time.Time
+	for _, t := range m.tunnels {
+		if t.ID == id {
+			startedAt = t.StartedAt
+			break
+		}
+	}
 	if proc, ok := m.processes[id]; ok && proc.Cmd != nil && proc.Cmd.Process != nil {
-		killProcess(proc.Cmd.Process.Pid)
+		killProcess(proc.Cmd.Process.Pid, startedAt)
 		delete(m.processes, id)
 	}
 	m.running.Remove(id)
@@ -244,9 +291,22 @@ func (m *Manager) DeleteTunnel(id string) error {
 	return m.store.Save(m.tunnels)
 }
 
-// StartTunnel launches the SSH tunnel process.
+// StartTunnel launches the SSH tunnel process because the user asked.
 func (m *Manager) StartTunnel(id string) error {
+	return m.startTunnel(id, true)
+}
+
+// startTunnel launches ssh. An automatic retry bails out when the user has stopped the tunnel.
+func (m *Manager) startTunnel(id string, userInitiated bool) error {
 	m.mu.Lock()
+
+	if !userInitiated && m.userStopped[id] {
+		m.mu.Unlock()
+		return nil
+	}
+	if userInitiated {
+		m.userStopped[id] = false
+	}
 
 	var t *Tunnel
 	for _, item := range m.tunnels {
@@ -261,7 +321,7 @@ func (m *Manager) StartTunnel(id string) error {
 	}
 
 	// Check if already active and alive
-	if t.Status == StatusActive && t.PID > 0 && isProcessAlive(t.PID) {
+	if t.Status == StatusActive && isRecordedProcess(t.PID, t.StartedAt) {
 		m.mu.Unlock()
 		return nil
 	}
@@ -283,14 +343,15 @@ func (m *Manager) StartTunnel(id string) error {
 		"-o", "ServerAliveInterval=30",
 		"-o", "ServerAliveCountMax=3",
 		"-o", "BatchMode=yes",
+		"-o", "IdentitiesOnly=yes",
 		t.ForwardFlag(), t.ForwardSpec(),
 		"--",
 		t.Host,
 	}
 
 	cmd := exec.Command("ssh", args...)
-	var stderrBuf bytes.Buffer
-	cmd.Stderr = io.MultiWriter(&stderrBuf)
+	stderrLog := &logBuf{}
+	cmd.Stderr = stderrLog
 
 	if err := cmd.Start(); err != nil {
 		t.Status = StatusFailed
@@ -302,11 +363,11 @@ func (m *Manager) StartTunnel(id string) error {
 	pid := cmd.Process.Pid
 	t.PID = pid
 	t.StartedAt = time.Now()
-	m.userStopped[t.ID] = false
+	startedAt := t.StartedAt
 
 	act := &ActiveProcess{
-		Cmd:       cmd,
-		StderrBuf: &stderrBuf,
+		Cmd:    cmd,
+		stderr: stderrLog,
 	}
 	m.processes[t.ID] = act
 	m.running.SetRunning(t.ID, pid, t.StartedAt)
@@ -353,19 +414,14 @@ func (m *Manager) StartTunnel(id string) error {
 
 					go func(reconnectID string, d time.Duration) {
 						time.Sleep(d)
-						m.mu.RLock()
-						stopped := m.userStopped[reconnectID]
-						m.mu.RUnlock()
-						if !stopped {
-							_ = m.StartTunnel(reconnectID)
-						}
+						_ = m.startTunnel(reconnectID, false)
 					}(tunID, delay)
 					return
 				}
 
 				if err != nil {
 					cur.Status = StatusFailed
-					msg := strings.TrimSpace(proc.StderrBuf.String())
+					msg := strings.TrimSpace(proc.stderr.String())
 					if msg == "" {
 						msg = err.Error()
 					}
@@ -384,7 +440,7 @@ func (m *Manager) StartTunnel(id string) error {
 	failed := false
 	for i := 0; i < 6; i++ {
 		time.Sleep(250 * time.Millisecond)
-		if !isProcessAlive(pid) {
+		if !isRecordedProcess(pid, startedAt) {
 			failed = true
 			break
 		}
@@ -402,10 +458,10 @@ func (m *Manager) StartTunnel(id string) error {
 		return nil
 	}
 
-	if failed || !isProcessAlive(pid) {
+	if failed || !isRecordedProcess(pid, startedAt) {
 		t.Status = StatusFailed
 		m.running.Remove(t.ID)
-		msg := strings.TrimSpace(stderrBuf.String())
+		msg := strings.TrimSpace(stderrLog.String())
 		if msg == "" {
 			msg = "SSH процесс завершился с ошибкой (проверьте настройки хоста и ключи)"
 		}
@@ -437,13 +493,17 @@ func (m *Manager) StopTunnel(id string) error {
 	}
 
 	if proc, ok := m.processes[id]; ok && proc.Cmd != nil && proc.Cmd.Process != nil {
-		killProcess(proc.Cmd.Process.Pid)
+		started := time.Time{}
+		if t != nil {
+			started = t.StartedAt
+		}
+		killProcess(proc.Cmd.Process.Pid, started)
 		delete(m.processes, id)
 	}
 
 	if t != nil {
 		if t.PID > 0 {
-			killProcess(t.PID)
+			killProcess(t.PID, t.StartedAt)
 		}
 		t.Status = StatusInactive
 		t.PID = 0
@@ -458,11 +518,15 @@ func (m *Manager) StopAll() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
+	startedByID := make(map[string]time.Time, len(m.tunnels))
+	for _, t := range m.tunnels {
+		startedByID[t.ID] = t.StartedAt
+	}
 	for id, proc := range m.processes {
 		m.userStopped[id] = true
 		m.reconnectAttempts[id] = 0
 		if proc.Cmd != nil && proc.Cmd.Process != nil {
-			killProcess(proc.Cmd.Process.Pid)
+			killProcess(proc.Cmd.Process.Pid, startedByID[id])
 		}
 		delete(m.processes, id)
 	}
@@ -470,14 +534,14 @@ func (m *Manager) StopAll() {
 	records := m.running.Load()
 	for _, rec := range records {
 		if rec.PID > 0 {
-			killProcess(rec.PID)
+			killProcess(rec.PID, rec.StartedAt)
 		}
 	}
 	m.running.Clear()
 
 	for _, t := range m.tunnels {
 		if t.PID > 0 {
-			killProcess(t.PID)
+			killProcess(t.PID, t.StartedAt)
 		}
 		t.Status = StatusInactive
 		t.PID = 0
@@ -511,11 +575,21 @@ func (m *Manager) StartAutoStart() []error {
 
 // ToggleTunnel switches tunnel between active and inactive.
 func (m *Manager) ToggleTunnel(id string) error {
-	t := m.FindTunnel(id)
-	if t == nil {
+	m.mu.RLock()
+	var status TunnelStatus
+	found := false
+	for _, t := range m.tunnels {
+		if t.ID == id {
+			status = t.Status
+			found = true
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if !found {
 		return fmt.Errorf("tunnel not found: %s", id)
 	}
-	if t.Status == StatusActive || t.Status == StatusStarting {
+	if status == StatusActive || status == StatusStarting || status == StatusReconnecting {
 		return m.StopTunnel(id)
 	}
 	return m.StartTunnel(id)
@@ -526,8 +600,8 @@ func (m *Manager) GetLog(id string) string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 
-	if proc, ok := m.processes[id]; ok && proc.StderrBuf != nil {
-		return proc.StderrBuf.String()
+	if proc, ok := m.processes[id]; ok && proc.stderr != nil {
+		return proc.stderr.String()
 	}
 	for _, t := range m.tunnels {
 		if t.ID == id && t.LastError != "" {
@@ -552,8 +626,8 @@ func (m *Manager) ActiveCount() int {
 	return count
 }
 
-func killProcess(pid int) {
-	if pid <= 0 {
+func killProcess(pid int, startedAt time.Time) {
+	if !isRecordedProcess(pid, startedAt) {
 		return
 	}
 	if runtime.GOOS == "windows" {

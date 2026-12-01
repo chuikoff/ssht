@@ -47,6 +47,13 @@ func (sm *SessionManager) Notify() {
 	}
 }
 
+// sshArgs is the OpenSSH command line for one host from ~/.ssh/config.
+// IdentitiesOnly keeps the agent and the default key files from being offered
+// first. Otherwise a password host burns its attempts and rejects the typed password.
+func sshArgs(target string) []string {
+	return []string{"-o", "IdentitiesOnly=yes", "--", target}
+}
+
 // StartSession creates, starts, and focuses a new SSH session.
 func (sm *SessionManager) StartSession(alias, target string, cols, rows int) (*Session, error) {
 	if cols < 20 {
@@ -56,7 +63,7 @@ func (sm *SessionManager) StartSession(alias, target string, cols, rows int) (*S
 		rows = 24
 	}
 
-	ptyDev, err := StartPTY("ssh", []string{"--", target}, cols, rows)
+	ptyDev, err := StartPTY("ssh", sshArgs(target), cols, rows)
 	if err != nil {
 		return nil, fmt.Errorf("ошибка запуска SSH PTY: %w", err)
 	}

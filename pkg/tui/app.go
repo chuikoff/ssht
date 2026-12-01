@@ -159,11 +159,6 @@ func NewAppModel(m *tunnel.Manager, meta *sshconfig.MetadataStore) *AppModel {
 }
 
 func (a *AppModel) Init() tea.Cmd {
-	for _, t := range a.Manager.GetTunnels() {
-		if t.AutoStart {
-			_ = a.Manager.StartTunnel(t.ID)
-		}
-	}
 	a.TunnelsView.ApplyFilter()
 
 	// Same check as [p]: active hosts only, archived hosts stay out.
@@ -173,13 +168,19 @@ func (a *AppModel) Init() tea.Cmd {
 		check = a.checkAllHostsCmd()
 	}
 
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		tea.EnterAltScreen,
 		tickerCmd(),
 		a.waitForSessionActivity(),
 		check,
 		checkUpdateCmd(),
-	)
+	}
+	for _, t := range a.Manager.GetTunnels() {
+		if t.AutoStart {
+			cmds = append(cmds, startTunnelCmd(a.Manager, t.ID, t.Name))
+		}
+	}
+	return tea.Batch(cmds...)
 }
 
 func checkUpdateCmd() tea.Cmd {
@@ -1927,9 +1928,11 @@ func (a *AppModel) connectExternalHost(host *sshconfig.HostConfig) tea.Cmd {
 		return nil
 	}
 	target := host.PrimaryAlias()
-	a.MetaStore.RecordConnection(target)
-	c := exec.Command("ssh", "--", target)
+	c := exec.Command("ssh", "-o", "IdentitiesOnly=yes", "--", target)
 	return tea.ExecProcess(c, func(err error) tea.Msg {
+		if err == nil {
+			a.MetaStore.RecordConnection(target)
+		}
 		return sshExitedMsg{err: err}
 	})
 }
