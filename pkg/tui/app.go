@@ -1104,7 +1104,9 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 
 	case TabBtop:
+		a.prepareBtopSelection()
 		a.Btop.HandleMouse(msg)
+		a.keepBtopSelection()
 	case TabHelp:
 		a.HelpView.HandleMouse(msg)
 	}
@@ -1324,9 +1326,9 @@ func (a *AppModel) executeFooterAction(action string) (tea.Model, tea.Cmd) {
 	case "switch_tab":
 		a.ActiveTab = (a.ActiveTab + 1) % tabCount
 	case "btop_prev":
-		a.Btop.Move(-1)
+		a.moveBtop(-1)
 	case "btop_next":
-		a.Btop.Move(1)
+		a.moveBtop(1)
 	case "btop_enter":
 		a.Btop.FocusOrRestart()
 	case "btop_list":
@@ -1372,6 +1374,33 @@ func (a *AppModel) handleBtopKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	return a, nil, true
 }
 
+func (a *AppModel) prepareBtopSelection() {
+	a.Btop.n = len(a.HostsView.Filtered)
+	a.Btop.Selected = a.HostsView.SelectedIndex
+}
+
+func (a *AppModel) keepBtopSelection() {
+	n := len(a.HostsView.Filtered)
+	if n == 0 {
+		a.Btop.Selected = 0
+		a.HostsView.SelectedIndex = 0
+		return
+	}
+	if a.Btop.Selected < 0 {
+		a.Btop.Selected = 0
+	}
+	if a.Btop.Selected >= n {
+		a.Btop.Selected = n - 1
+	}
+	a.HostsView.SelectedIndex = a.Btop.Selected
+}
+
+func (a *AppModel) moveBtop(delta int) {
+	a.prepareBtopSelection()
+	a.Btop.Move(delta)
+	a.keepBtopSelection()
+}
+
 func (a *AppModel) handleBtopTab(msg tea.Msg) {
 	key, ok := msg.(tea.KeyMsg)
 	if !ok {
@@ -1379,18 +1408,19 @@ func (a *AppModel) handleBtopTab(msg tea.Msg) {
 	}
 	switch key.String() {
 	case "up", "k":
-		a.Btop.Move(-1)
+		a.moveBtop(-1)
 	case "down", "j":
-		a.Btop.Move(1)
+		a.moveBtop(1)
 	case "pgup":
-		a.Btop.Move(-a.Btop.Page())
+		a.moveBtop(-a.Btop.Page())
 	case "pgdown":
-		a.Btop.Move(a.Btop.Page())
+		a.moveBtop(a.Btop.Page())
 	case "home", "g":
-		a.Btop.Move(-1 << 30)
+		a.moveBtop(-1 << 30)
 	case "end", "G":
-		a.Btop.Move(1 << 30)
+		a.moveBtop(1 << 30)
 	case "enter", "right":
+		a.prepareBtopSelection()
 		a.Btop.FocusOrRestart()
 	}
 }
@@ -1909,7 +1939,9 @@ func (a *AppModel) View() string {
 	case TabTunnels:
 		body = a.TunnelsView.View(width, contentHeight)
 	case TabBtop:
+		a.prepareBtopSelection()
 		body = a.Btop.View(a.HostsView.Filtered, width, contentHeight, a.SessionMgr.Notify, !a.exiting)
+		a.keepBtopSelection()
 	case TabHelp:
 		body = a.HelpView.View(width, contentHeight)
 	}

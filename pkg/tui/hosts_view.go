@@ -202,6 +202,26 @@ func (v *HostsView) Update(msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// hostNumberWidth is the column width of the shared row number (marker + digits).
+func hostNumberWidth(count int) int {
+	if count < 1 {
+		count = 1
+	}
+	return len(fmt.Sprintf("%d", count)) + 1
+}
+
+// formatHostNumber is the same "№" cell on the hosts tab and the btop list.
+func formatHostNumber(index, count int, selected bool) string {
+	if count < 1 {
+		count = 1
+	}
+	num := fmt.Sprintf("%*d", len(fmt.Sprintf("%d", count)), index+1)
+	if selected {
+		return ">" + num
+	}
+	return " " + num
+}
+
 func (v *HostsView) View(width, height int) string {
 	v.Width = width
 	v.Height = height
@@ -236,7 +256,7 @@ func (v *HostsView) View(width, height int) string {
 	sb.WriteString(lipgloss.NewStyle().Foreground(SubtleColor).Render(filterBar))
 	sb.WriteString("\n")
 
-	wPrefix := 2
+	wPrefix := hostNumberWidth(len(v.Filtered))
 	wStatus := 14
 	wAlias := 24
 	wHost := 20
@@ -250,7 +270,7 @@ func (v *HostsView) View(width, height int) string {
 	// Header row rendered with Lipgloss cells for perfect alignment
 	thStyle := TableHeaderStyle
 	headerRow := lipgloss.JoinHorizontal(lipgloss.Top,
-		thStyle.Width(wPrefix).Render(" "),
+		thStyle.Width(wPrefix).Render("№"),
 		thStyle.Width(wStatus).Render("СТАТУС"),
 		thStyle.Width(wAlias).Render("ХОСТ / ПСЕВДОНИМ"),
 		thStyle.Width(wHost).Render("АДРЕС (IP)"),
@@ -334,10 +354,7 @@ func (v *HostsView) View(width, height int) string {
 		portStr := fmt.Sprintf("%d", h.Port)
 		lastConnStr := sshconfig.FormatLastConnected(meta.LastConnected)
 
-		prefix := "  "
-		if isSelected {
-			prefix = "> "
-		}
+		prefix := formatHostNumber(i, len(v.Filtered), isSelected)
 
 		baseStyle := TableRowNormalStyle
 		if isSelected {

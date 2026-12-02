@@ -63,15 +63,13 @@ func btopPaneSize(screenW, contentH int) (listW, termW, termH int, ok bool) {
 	return listW, termW, termH, termW >= 20 && listW >= 8
 }
 
-func btopHosts(hosts []*sshconfig.HostConfig) []*sshconfig.HostConfig {
-	out := make([]*sshconfig.HostConfig, 0, len(hosts))
-	for _, h := range hosts {
-		if h == nil || h.IsWildcardHost() || h.PrimaryAlias() == "" {
-			continue
-		}
-		out = append(out, h)
+// btopAlias is the ssh target for one row of the hosts list.
+// Wildcard rows stay in the list so the numbers match, but ssh is not started.
+func btopAlias(h *sshconfig.HostConfig) string {
+	if h == nil || h.IsWildcardHost() {
+		return ""
 	}
-	return out
+	return h.PrimaryAlias()
 }
 
 // BtopView is the server list plus the btop of the selected server.
@@ -226,7 +224,6 @@ func (v *BtopView) attach(alias string, cols, rows int, notify func()) {
 // View draws the list and btop. run is false on the quitting frame so ssh is not started again.
 func (v *BtopView) View(hosts []*sshconfig.HostConfig, screenW, contentH int, notify func(), run bool) string {
 	listW, termW, termH, ok := btopPaneSize(screenW, contentH)
-	visible := btopHosts(hosts)
 	if !ok {
 		if run {
 			v.attach("", 0, 0, notify)
@@ -239,10 +236,10 @@ func (v *BtopView) View(hosts []*sshconfig.HostConfig, screenW, contentH int, no
 	if page < 1 {
 		page = 1
 	}
-	v.layoutScroll(len(visible), page)
+	v.layoutScroll(len(hosts), page)
 	alias := ""
-	if len(visible) > 0 {
-		alias = visible[v.Selected].PrimaryAlias()
+	if v.Selected >= 0 && v.Selected < len(hosts) {
+		alias = btopAlias(hosts[v.Selected])
 	}
 	v.alias = alias
 	if run {
@@ -259,7 +256,7 @@ func (v *BtopView) View(hosts []*sshconfig.HostConfig, screenW, contentH int, no
 
 	sep := strings.Repeat("│\n", termH-1) + "│"
 	return lipgloss.JoinHorizontal(lipgloss.Top,
-		v.renderList(visible, listW, termH),
+		v.renderList(hosts, listW, termH),
 		sep,
 		v.renderTerm(termH),
 	)
@@ -282,7 +279,12 @@ func (v *BtopView) renderList(hosts []*sshconfig.HostConfig, listW, termH int) s
 		if i == v.Selected {
 			st = TableRowSelectedStyle
 		}
-		lines = append(lines, clip(st, hosts[i].DisplayName()))
+		name := "—"
+		if hosts[i] != nil {
+			name = hosts[i].DisplayName()
+		}
+		label := formatHostNumber(i, len(hosts), i == v.Selected) + " " + name
+		lines = append(lines, clip(st, label))
 	}
 	blank := lipgloss.NewStyle().Width(listW)
 	for len(lines) < termH {
@@ -303,8 +305,10 @@ func (v *BtopView) renderTerm(termH int) string {
 		switch {
 		case v.errText != "":
 			text = v.errText
-		case v.alias == "":
+		case v.alias == "" && v.n == 0:
 			text = "нет серверов"
+		case v.alias == "":
+			text = "для этой строки btop не запускается"
 		case v.held != "":
 			text = "btop завершился. Enter — снова."
 		default:

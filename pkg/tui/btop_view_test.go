@@ -7,6 +7,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"sshtunnels/pkg/session"
 	"sshtunnels/pkg/sshconfig"
+	"sshtunnels/pkg/tunnel"
 )
 
 func TestBtopActionNoRestartLoop(t *testing.T) {
@@ -57,14 +58,40 @@ func TestBtopPaneFitsPanel(t *testing.T) {
 	}
 }
 
-func TestBtopHostsSkipsWildcard(t *testing.T) {
-	got := btopHosts([]*sshconfig.HostConfig{
-		{Aliases: []string{"*"}},
-		nil,
-		{Aliases: []string{"box"}},
-	})
-	if len(got) != 1 || got[0].PrimaryAlias() != "box" {
-		t.Fatalf("hosts = %#v", got)
+func TestBtopSelectionFollowsHosts(t *testing.T) {
+	meta, err := sshconfig.NewMetadataStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr, err := tunnel.NewManager()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := NewAppModel(mgr, meta)
+	app.HostsView.Hosts = []*sshconfig.HostConfig{
+		{Aliases: []string{"one"}},
+		{Aliases: []string{"two"}},
+		{Aliases: []string{"three"}},
+	}
+	app.HostsView.ApplyFilter()
+	app.HostsView.SelectedIndex = 2
+	app.moveBtop(-1)
+	if app.HostsView.SelectedIndex != 1 || app.Btop.Selected != 1 {
+		t.Fatalf("hosts=%d btop=%d", app.HostsView.SelectedIndex, app.Btop.Selected)
+	}
+}
+
+func TestBtopAliasKeepsRowNumbers(t *testing.T) {
+	wild := &sshconfig.HostConfig{Aliases: []string{"*"}}
+	box := &sshconfig.HostConfig{Aliases: []string{"box"}}
+	if btopAlias(wild) != "" || btopAlias(nil) != "" {
+		t.Fatal("wildcard and nil must not start ssh")
+	}
+	if btopAlias(box) != "box" {
+		t.Fatal("alias")
+	}
+	if formatHostNumber(0, 2, false) != " 1" || formatHostNumber(1, 2, true) != ">2" {
+		t.Fatalf("numbers %q %q", formatHostNumber(0, 2, false), formatHostNumber(1, 2, true))
 	}
 }
 

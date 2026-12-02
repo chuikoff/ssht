@@ -119,7 +119,7 @@ func buildHelpContent(width int) string {
 	add(sectionStyle.Render("══ 1. НАВИГАЦИЯ И ОБЩИЕ КЛАВИШИ ═════════════════════════════════════════"))
 	add("  " + keyStyle.Render("[1] / [Tab]       ") + descStyle.Render("Вкладка «SSH Подключения»"))
 	add("  " + keyStyle.Render("[2] / [Tab]       ") + descStyle.Render("Вкладка «SSH Тоннели»"))
-	add("  " + keyStyle.Render("[3]               ") + descStyle.Render("Вкладка «btop»: список серверов и btop выбранного"))
+	add("  " + keyStyle.Render("[3]               ") + descStyle.Render("Вкладка «btop»: те же серверы и номера, что на вкладке подключений"))
 	add("  " + keyStyle.Render("[4] / [?]         ") + descStyle.Render("Вкладка «Справка»"))
 	add("  " + keyStyle.Render("[↑/↓] / [j/k]     ") + descStyle.Render("Перемещение по строкам таблицы / прокрутка"))
 	add("  " + keyStyle.Render("[PgUp / PgDn]     ") + descStyle.Render("Постраничная прокрутка"))
