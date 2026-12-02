@@ -119,7 +119,8 @@ func buildHelpContent(width int) string {
 	add(sectionStyle.Render("══ 1. НАВИГАЦИЯ И ОБЩИЕ КЛАВИШИ ═════════════════════════════════════════"))
 	add("  " + keyStyle.Render("[1] / [Tab]       ") + descStyle.Render("Вкладка «SSH Подключения»"))
 	add("  " + keyStyle.Render("[2] / [Tab]       ") + descStyle.Render("Вкладка «SSH Тоннели»"))
-	add("  " + keyStyle.Render("[3] / [?]         ") + descStyle.Render("Вкладка «Справка»"))
+	add("  " + keyStyle.Render("[3]               ") + descStyle.Render("Вкладка «btop»: список серверов и btop выбранного"))
+	add("  " + keyStyle.Render("[4] / [?]         ") + descStyle.Render("Вкладка «Справка»"))
 	add("  " + keyStyle.Render("[↑/↓] / [j/k]     ") + descStyle.Render("Перемещение по строкам таблицы / прокрутка"))
 	add("  " + keyStyle.Render("[PgUp / PgDn]     ") + descStyle.Render("Постраничная прокрутка"))
 	add("  " + keyStyle.Render("[/]               ") + descStyle.Render("Мгновенный поиск / фильтрация"))
@@ -127,6 +128,7 @@ func buildHelpContent(width int) string {
 	add("  " + keyStyle.Render("[i]               ") + descStyle.Render("Импорт / восстановление настроек из файла"))
 	add("  " + keyStyle.Render("[b]               ") + descStyle.Render("Выход в фон (оставить тоннели работать)"))
 	add("  " + keyStyle.Render("[q] / [Ctrl+C]    ") + descStyle.Render("Выход с корректным завершением активных тоннелей"))
+	add("  " + keyStyle.Render("[Ctrl+A]          ") + descStyle.Render("На вкладке btop: из btop обратно к списку (q и Ctrl+C уходят в btop)"))
 	add("")
 
 	// Section 2: Embedded Terminal & Tabs
@@ -144,7 +146,7 @@ func buildHelpContent(width int) string {
 
 	// Section 3: Mouse
 	add(sectionStyle.Render("══ 3. УПРАВЛЕНИЕ МЫШЬЮ ═══════════════════════════════════════════════════"))
-	add("  " + exampleStyle.Render("• Клик по вкладкам:") + descStyle.Render("  Переключение экранов (1. Подключения / 2. Тоннели / 3. Справка)"))
+	add("  " + exampleStyle.Render("• Клик по вкладкам:") + descStyle.Render("  Переключение экранов (1. Подключения / 2. Тоннели / 3. btop / 4. Справка)"))
 	add("  " + exampleStyle.Render("• Колесико мыши:   ") + descStyle.Render("  Плавная прокрутка списков серверов, тоннелей и справки"))
 	add("  " + exampleStyle.Render("• Одиночный клик:  ") + descStyle.Render("  Выбор и подсветка строки в таблице"))
 	add("  " + exampleStyle.Render("• Двойной клик:    ") + descStyle.Render("  Быстрое действие: вход во встроенный SSH или Вкл/Выкл тоннеля"))

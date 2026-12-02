@@ -32,7 +32,9 @@ type TabIndex int
 const (
 	TabHosts TabIndex = iota
 	TabTunnels
+	TabBtop
 	TabHelp
+	tabCount
 )
 
 type ModalType int
@@ -95,6 +97,8 @@ type AppModel struct {
 	HostsView   *HostsView
 	TunnelsView *TunnelsView
 	HelpView    *HelpView
+	Btop        BtopView
+	exiting     bool
 
 	// Embedded SSH Session & Mode State
 	ViewMode         ViewMode
@@ -224,7 +228,14 @@ func (a *AppModel) beginUpdate() (tea.Model, tea.Cmd) {
 		a.notify(fmt.Sprintf("Не удалось запустить обновление: %v", err), true)
 		return a, nil
 	}
+	a.haltBtop()
 	return a, tea.Quit
+}
+
+// haltBtop kills the btop ssh and blocks the last frame from starting it again.
+func (a *AppModel) haltBtop() {
+	a.exiting = true
+	a.Btop.Suspend()
 }
 
 func (a *AppModel) hitUpdate(x, y int) bool {
@@ -543,6 +554,10 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a.handleModalKey(msg)
 		}
 
+		if m, cmd, handled := a.handleBtopKeys(msg); handled {
+			return m, cmd
+		}
+
 		if a.SessionMgr.Count() > 0 {
 			if msg.Type == tea.KeyF1 {
 				a.ViewMode = ViewModeTerminal
@@ -566,14 +581,16 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "ctrl+c", "q":
 				a.Manager.StopAll()
 				a.SessionMgr.CloseAll()
+				a.haltBtop()
 				return a, tea.Quit
 
 			case "b":
 				a.Detached = true
+				a.haltBtop()
 				return a, tea.Quit
 
 			case "tab":
-				a.ActiveTab = (a.ActiveTab + 1) % 3
+				a.ActiveTab = (a.ActiveTab + 1) % tabCount
 				return a, nil
 
 			case "shift+tab":
@@ -592,7 +609,11 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				a.ActiveTab = TabTunnels
 				return a, nil
 
-			case "3", "?":
+			case "3":
+				a.ActiveTab = TabBtop
+				return a, nil
+
+			case "4", "?":
 				a.ActiveTab = TabHelp
 				return a, nil
 
@@ -620,6 +641,8 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if cmd != nil {
 			cmds = append(cmds, cmd)
 		}
+	case TabBtop:
+		a.handleBtopTab(msg)
 	case TabHelp:
 		cmd := a.HelpView.Update(msg)
 		if cmd != nil {
@@ -1005,6 +1028,8 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 					a.ActiveTab = TabHosts
 				case "tab_tunnels":
 					a.ActiveTab = TabTunnels
+				case "tab_btop":
+					a.ActiveTab = TabBtop
 				case "tab_help":
 					a.ActiveTab = TabHelp
 				}
@@ -1078,6 +1103,8 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 		}
 
+	case TabBtop:
+		a.Btop.HandleMouse(msg)
 	case TabHelp:
 		a.HelpView.HandleMouse(msg)
 	}
@@ -1286,6 +1313,7 @@ func (a *AppModel) executeFooterAction(action string) (tea.Model, tea.Cmd) {
 		}
 	case "detach":
 		a.Detached = true
+		a.haltBtop()
 		return a, tea.Quit
 	case "export":
 		a.ExportModal = NewExportModal()
@@ -1294,12 +1322,77 @@ func (a *AppModel) executeFooterAction(action string) (tea.Model, tea.Cmd) {
 		a.ImportModal = NewImportModal()
 		a.ActiveModal = ModalImport
 	case "switch_tab":
-		a.ActiveTab = (a.ActiveTab + 1) % 3
+		a.ActiveTab = (a.ActiveTab + 1) % tabCount
+	case "btop_prev":
+		a.Btop.Move(-1)
+	case "btop_next":
+		a.Btop.Move(1)
+	case "btop_enter":
+		a.Btop.FocusOrRestart()
+	case "btop_list":
+		a.Btop.FocusTerm = false
 	case "quit":
 		a.Manager.StopAll()
+		a.haltBtop()
 		return a, tea.Quit
 	}
 	return a, nil
+}
+
+// handleBtopKeys sends keys to btop while that pane is focused.
+// Tab still changes SSHT tabs. Ctrl+Q quits the app. Ctrl+A returns to the server list.
+// q and Ctrl+C belong to btop.
+func (a *AppModel) handleBtopKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
+	if a.ViewMode != ViewModeDashboard || a.ActiveTab != TabBtop || !a.Btop.FocusTerm {
+		return a, nil, false
+	}
+	switch msg.String() {
+	case "tab":
+		a.Btop.FocusTerm = false
+		a.ActiveTab = (a.ActiveTab + 1) % tabCount
+	case "shift+tab":
+		a.Btop.FocusTerm = false
+		if a.ActiveTab > 0 {
+			a.ActiveTab--
+		} else {
+			a.ActiveTab = TabHelp
+		}
+	case "ctrl+q":
+		a.Manager.StopAll()
+		a.SessionMgr.CloseAll()
+		a.haltBtop()
+		return a, tea.Quit, true
+	case "ctrl+a":
+		a.Btop.FocusTerm = false
+	default:
+		if b := session.KeyToBytes(msg); len(b) > 0 {
+			a.Btop.Write(b)
+		}
+	}
+	return a, nil, true
+}
+
+func (a *AppModel) handleBtopTab(msg tea.Msg) {
+	key, ok := msg.(tea.KeyMsg)
+	if !ok {
+		return
+	}
+	switch key.String() {
+	case "up", "k":
+		a.Btop.Move(-1)
+	case "down", "j":
+		a.Btop.Move(1)
+	case "pgup":
+		a.Btop.Move(-a.Btop.Page())
+	case "pgdown":
+		a.Btop.Move(a.Btop.Page())
+	case "home", "g":
+		a.Btop.Move(-1 << 30)
+	case "end", "G":
+		a.Btop.Move(1 << 30)
+	case "enter", "right":
+		a.Btop.FocusOrRestart()
+	}
 }
 
 func (a *AppModel) handleHostsTab(msg tea.Msg) tea.Cmd {
@@ -1656,6 +1749,9 @@ func (a *AppModel) View() string {
 	if !a.Ready {
 		return "\n  Инициализация менеджера SSH..."
 	}
+	if a.exiting || a.ViewMode == ViewModeTerminal || a.ActiveTab != TabBtop {
+		a.Btop.Suspend()
+	}
 
 	width := a.Width
 	if width < 60 {
@@ -1755,19 +1851,34 @@ func (a *AppModel) View() string {
 	headerSb.WriteString(" ")
 	curX += tab2Width + 1
 
-	tab3Title := "3. Справка"
+	tab3Title := "3. btop"
 	tab3Width := utf8.RuneCountInString(tab3Title) + 4
 	tab3Style := TabInactiveStyle
-	if a.ActiveTab == TabHelp {
+	if a.ActiveTab == TabBtop {
 		tab3Style = TabActiveStyle
 	}
 	a.TabZones = append(a.TabZones, ButtonZone{
 		StartX: curX,
 		EndX:   curX + tab3Width,
-		Action: "tab_help",
+		Action: "tab_btop",
 	})
 	headerSb.WriteString(tab3Style.Render(tab3Title))
-	curX += tab3Width
+	headerSb.WriteString(" ")
+	curX += tab3Width + 1
+
+	tab4Title := "4. Справка"
+	tab4Width := utf8.RuneCountInString(tab4Title) + 4
+	tab4Style := TabInactiveStyle
+	if a.ActiveTab == TabHelp {
+		tab4Style = TabActiveStyle
+	}
+	a.TabZones = append(a.TabZones, ButtonZone{
+		StartX: curX,
+		EndX:   curX + tab4Width,
+		Action: "tab_help",
+	})
+	headerSb.WriteString(tab4Style.Render(tab4Title))
+	curX += tab4Width
 
 	if a.Notification != "" {
 		note := "  ✔ " + a.Notification
@@ -1797,6 +1908,8 @@ func (a *AppModel) View() string {
 		body = a.HostsView.View(width, contentHeight)
 	case TabTunnels:
 		body = a.TunnelsView.View(width, contentHeight)
+	case TabBtop:
+		body = a.Btop.View(a.HostsView.Filtered, width, contentHeight, a.SessionMgr.Notify, !a.exiting)
 	case TabHelp:
 		body = a.HelpView.View(width, contentHeight)
 	}
@@ -1836,6 +1949,15 @@ func (a *AppModel) View() string {
 			{Key: "l", Label: "Логи", Action: "logs"},
 			{Key: "s", Label: "Стоп все", Action: "stop_all"},
 			{Key: "b", Label: "В фон", Action: "detach"},
+			{Key: "Tab", Label: "Вкладка", Action: "switch_tab"},
+			{Key: "q", Label: "Выход", Action: "quit"},
+		}
+	case TabBtop:
+		btns = []FooterBtn{
+			{Key: "↑", Label: "Выше", Action: "btop_prev"},
+			{Key: "↓", Label: "Ниже", Action: "btop_next"},
+			{Key: "Enter", Label: "В btop", Action: "btop_enter"},
+			{Key: "Ctrl+A", Label: "Список", Action: "btop_list"},
 			{Key: "Tab", Label: "Вкладка", Action: "switch_tab"},
 			{Key: "q", Label: "Выход", Action: "quit"},
 		}
