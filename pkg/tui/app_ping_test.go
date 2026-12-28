@@ -39,3 +39,22 @@ func TestInitChecksActiveHostsOnly(t *testing.T) {
 		t.Fatal("archived host was included in the startup check")
 	}
 }
+
+func TestFormatActiveBadgeCountsOpenSessions(t *testing.T) {
+	text, on := formatActiveBadge(0, 0, 5)
+	if on || text != "○ 0/5 АКТИВНО" {
+		t.Fatalf("idle badge %q on=%v", text, on)
+	}
+	text, on = formatActiveBadge(2, 0, 5)
+	if !on || text != "● 2/5 АКТИВНО" {
+		t.Fatalf("sessions hidden: %q on=%v", text, on)
+	}
+	text, on = formatActiveBadge(2, 1, 5)
+	if !on || text != "● 3/5 АКТИВНО" {
+		t.Fatalf("sessions plus tunnel: %q on=%v", text, on)
+	}
+	text, on = formatActiveBadge(0, 1, 5)
+	if !on || text != "● 1/5 АКТИВНО" {
+		t.Fatalf("tunnel fraction: %q on=%v", text, on)
+	}
+}

@@ -148,6 +148,20 @@ func (t *Tunnel) ForwardSpec() string {
 	}
 }
 
+// BindExposed reports whether a listen address accepts connections from other machines.
+func BindExposed(bind string) bool {
+	bind = strings.TrimSpace(bind)
+	bind = strings.Trim(bind, "[]")
+	if bind == "" || strings.EqualFold(bind, "localhost") {
+		return false
+	}
+	ip := net.ParseIP(bind)
+	if ip == nil {
+		return true
+	}
+	return !ip.IsLoopback()
+}
+
 // probeHost is the address a local check can dial.
 // Listening on 0.0.0.0 or :: still accepts connections on 127.0.0.1.
 // Windows rejects a dial to 0.0.0.0 itself.
@@ -278,11 +292,8 @@ func writeFileAtomic(path string, data []byte) error {
 		return err
 	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmp, path); err2 != nil {
-			_ = os.Remove(tmp)
-			return err2
-		}
+		_ = os.Remove(tmp)
+		return err
 	}
 	return nil
 }

@@ -611,11 +611,8 @@ func WriteAtomic(path string, data []byte, perm os.FileMode) error {
 	}
 
 	if err := os.Rename(tmpFile, path); err != nil {
-		_ = os.Remove(path)
-		if err := os.Rename(tmpFile, path); err != nil {
-			_ = os.Remove(tmpFile)
-			return err
-		}
+		_ = os.Remove(tmpFile)
+		return err
 	}
 
 	return nil

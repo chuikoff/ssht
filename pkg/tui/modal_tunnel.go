@@ -29,6 +29,7 @@ type TunnelModal struct {
 	AutoReconnect  bool
 	AvailableHosts []string
 	ErrMessage     string
+	exposeAck      string
 	Width          int
 	Height         int
 }
@@ -158,12 +159,8 @@ func (m *TunnelModal) HandleMouse(msg tea.MouseMsg, screenWidth, screenHeight in
 	if msg.Y >= topY+modalHeight-3 && msg.Y <= topY+modalHeight {
 		relX := msg.X - leftX
 		if relX > 30 && relX < 55 {
-			tun, err := m.Validate()
-			if err != nil {
-				m.ErrMessage = err.Error()
-				return nil, false
-			}
-			return tun, true
+			tun, ok := m.accept()
+			return tun, ok
 		}
 		if relX >= 55 && relX < 72 {
 			return nil, true
@@ -233,12 +230,8 @@ func (m *TunnelModal) Update(msg tea.Msg) (*tunnel.Tunnel, bool, tea.Cmd) {
 				return nil, false, nil
 			}
 		case "enter":
-			tun, err := m.Validate()
-			if err != nil {
-				m.ErrMessage = err.Error()
-				return nil, false, nil
-			}
-			return tun, true, nil
+			tun, ok := m.accept()
+			return tun, ok, nil
 		}
 	}
 
@@ -271,6 +264,21 @@ func (m *TunnelModal) prevField() {
 	if m.FocusIndex != fieldTunnelType && m.FocusIndex != fieldAutoStart && m.FocusIndex != fieldAutoReconnect {
 		m.Inputs[m.FocusIndex].Focus()
 	}
+}
+
+func (m *TunnelModal) accept() (*tunnel.Tunnel, bool) {
+	tun, err := m.Validate()
+	if err != nil {
+		m.ErrMessage = err.Error()
+		m.exposeAck = ""
+		return nil, false
+	}
+	if tunnel.BindExposed(tun.BindAddress) && m.exposeAck != tun.BindAddress {
+		m.exposeAck = tun.BindAddress
+		m.ErrMessage = fmt.Sprintf("Адрес %s слушает сеть. Нажмите Enter ещё раз, чтобы открыть порт.", tun.BindAddress)
+		return nil, false
+	}
+	return tun, true
 }
 
 func (m *TunnelModal) Validate() (*tunnel.Tunnel, error) {

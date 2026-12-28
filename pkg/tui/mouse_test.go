@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -412,5 +413,61 @@ func TestTunnelsViewMouseRowClick(t *testing.T) {
 	if app.TunnelsView.SelectedIndex != 1 {
 		t.Fatalf("expected clicking Y=5 to select index 1 (Tun-Beta), got index %d (%s)",
 			app.TunnelsView.SelectedIndex, app.TunnelsView.SelectedTunnel().Name)
+	}
+}
+
+type capturePTY struct {
+	buf bytes.Buffer
+}
+
+func (p *capturePTY) Read([]byte) (int, error)   { return 0, nil }
+func (p *capturePTY) Write(b []byte) (int, error) { return p.buf.Write(b) }
+func (p *capturePTY) Close() error                { return nil }
+func (p *capturePTY) Resize(int, int) error       { return nil }
+func (p *capturePTY) Wait() (int, error)          { return 0, nil }
+
+func TestTerminalMouseForwardingAndShiftOverride(t *testing.T) {
+	metaStore, _ := sshconfig.NewMetadataStore()
+	tunMgr, _ := tunnel.NewManager()
+	app := NewAppModel(tunMgr, metaStore)
+	app.Width = 100
+	app.Height = 30
+	app.Ready = true
+	app.ViewMode = ViewModeTerminal
+
+	sess := app.SessionMgr.InjectMockSessionForTest("id-1", "Server1", "s1")
+	ptyCap := &capturePTY{}
+	sess.PTY = ptyCap
+	sess.VT.Resize(100, 28)
+
+	// Enable mouse tracking + SGR encoding (e.g. mc / htop / vim)
+	sess.VT.Write([]byte("\x1b[?1002;1006h"))
+
+	// 1. Left click press & release inside terminal area forwards SGR sequences and does NOT start SSHT selection
+	_, _ = app.handleMouse(tea.MouseMsg{X: 9, Y: 5, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft})
+	if app.Selection.Active || app.Selection.Selecting {
+		t.Fatalf("SSHT selection should not start when app mouse tracking is active")
+	}
+	_, _ = app.handleMouse(tea.MouseMsg{X: 9, Y: 5, Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft})
+
+	// 2. Right click forwards right-click to remote TUI app (does NOT paste!)
+	_, _ = app.handleMouse(tea.MouseMsg{X: 4, Y: 2, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
+
+	// 3. Wheel up forwards SGR wheel
+	_, _ = app.handleMouse(tea.MouseMsg{X: 4, Y: 2, Button: tea.MouseButtonWheelUp})
+
+	want := "\x1b[<0;10;5M\x1b[<0;10;5m\x1b[<2;5;2M\x1b[<64;5;2M"
+	if ptyCap.buf.String() != want {
+		t.Fatalf("forwarded mouse = %q, want %q", ptyCap.buf.String(), want)
+	}
+
+	// 4. Holding Shift bypasses remote mouse tracking for local SSHT text selection
+	ptyCap.buf.Reset()
+	_, _ = app.handleMouse(tea.MouseMsg{X: 5, Y: 3, Action: tea.MouseActionPress, Button: tea.MouseButtonLeft, Shift: true})
+	if !app.Selection.Selecting || !app.Selection.Active {
+		t.Fatalf("Shift+Left press should start local text selection")
+	}
+	if ptyCap.buf.Len() != 0 {
+		t.Fatalf("Shift+Left press must not forward mouse to PTY, got %q", ptyCap.buf.String())
 	}
 }

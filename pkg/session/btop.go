@@ -8,9 +8,11 @@ import (
 
 // BtopSSHArgs is the OpenSSH command line for a remote btop.
 // IdentitiesOnly matches every other ssh the app starts. -t asks for a remote TTY,
-// which btop needs. The command is an argument, not a shell string.
+// which btop needs. The command is separate arguments, not one shell string.
+// LANG is set on the command because ssh does not always forward the local UTF-8
+// locale, and btop exits when it sees none. The name only has to end in UTF-8.
 func BtopSSHArgs(target string) []string {
-	return []string{"-o", "IdentitiesOnly=yes", "-t", "--", target, "btop"}
+	return []string{"-o", "IdentitiesOnly=yes", "-t", "--", target, "env", "LC_ALL=C.UTF-8", "LANG=C.UTF-8", "btop"}
 }
 
 // RemoteTerm is one remote full-screen process (btop) outside SessionManager,
@@ -36,7 +38,7 @@ func StartRemote(target string, cols, rows int, notify func()) (*RemoteTerm, err
 	if err != nil {
 		return nil, err
 	}
-	term := vt.New(vt.WithSize(cols, rows))
+	term := newPTYTerm(ptyDev, cols, rows)
 	r := &RemoteTerm{pty: ptyDev, vt: term, notify: notify}
 	go r.readLoop()
 	go func() {
@@ -139,15 +141,20 @@ func (r *RemoteTerm) Resize(cols, rows int) {
 	}
 }
 
-// Mouse reports whether the remote app asked for mouse tracking.
-func (r *RemoteTerm) Mouse() bool {
+// VTMode returns the remote terminal's current mode flags.
+func (r *RemoteTerm) VTMode() vt.ModeFlag {
 	if r == nil || r.vt == nil {
-		return false
+		return 0
 	}
 	r.vt.Lock()
 	m := r.vt.Mode()
 	r.vt.Unlock()
-	return m&vt.ModeMouseMask != 0
+	return m
+}
+
+// Mouse reports whether the remote app asked for mouse tracking.
+func (r *RemoteTerm) Mouse() bool {
+	return r.VTMode()&vt.ModeMouseMask != 0
 }
 
 // Render returns the current frame with \n line breaks.

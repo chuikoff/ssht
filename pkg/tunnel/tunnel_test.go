@@ -206,3 +206,49 @@ func TestGetLogNoDeadlock(t *testing.T) {
 		t.Errorf("Expected 'Some error occurred', got %q", log)
 	}
 }
+
+func TestBindExposed(t *testing.T) {
+	exposed := []string{"0.0.0.0", "::", "[::]", "192.168.1.5", " 10.0.0.1 ", "example"}
+	safe := []string{"", "127.0.0.1", "::1", "[::1]", "localhost", "LocalHost"}
+	for _, b := range exposed {
+		if !BindExposed(b) {
+			t.Errorf("BindExposed(%q) = false", b)
+		}
+	}
+	for _, b := range safe {
+		if BindExposed(b) {
+			t.Errorf("BindExposed(%q) = true", b)
+		}
+	}
+}
+
+func TestWriteFileAtomicKeepsTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "tunnels.json")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(target, []byte("{")); err == nil {
+		t.Fatal("rename onto a directory must fail")
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("directory target was destroyed: %v", err)
+	}
+	left, err := filepath.Glob(target + ".tmp.*")
+	if err != nil || len(left) != 0 {
+		t.Fatalf("temp left behind: %v %v", left, err)
+	}
+
+	file := filepath.Join(dir, "ok.json")
+	if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFileAtomic(file, []byte("new")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "new" {
+		t.Fatalf("replace: %q %v", got, err)
+	}
+}

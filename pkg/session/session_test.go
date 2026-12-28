@@ -1,6 +1,7 @@
 package session
 
 import (
+	"bytes"
 	"strings"
 	"testing"
 
@@ -332,5 +333,107 @@ func TestHasSuccessfulConnection(t *testing.T) {
 	termAuthed.Write([]byte("root@192.0.2.16's password: \r\nLast login: Mon Nov 3 12:00:00 2026\r\nroot@host:~# "))
 	if !hasSuccessfulConnection(termAuthed) {
 		t.Fatalf("expected hasSuccessfulConnection == true after successful authentication")
+	}
+}
+
+func TestKeyToBytesModifiersAndExtendedKeys(t *testing.T) {
+	// Standalone modifier keys on Windows emit KeyRunes{0}; must not send NUL to PTY.
+	modifierKeys := []tea.KeyMsg{
+		{Type: tea.KeyRunes, Runes: []rune{0}, Alt: true},  // Alt / Alt+Shift
+		{Type: tea.KeyRunes, Runes: []rune{0}, Alt: false}, // Ctrl / CapsLock / Win
+	}
+	for i, k := range modifierKeys {
+		if got := KeyToBytes(k); len(got) != 0 {
+			t.Fatalf("case %d: modifier KeyRunes{0} produced %v, want empty", i, got)
+		}
+	}
+
+	// Real Ctrl+@ (KeyNull) must still send 0x00.
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyNull}); string(got) != "\x00" {
+		t.Fatalf("KeyNull = %v, want [0]", got)
+	}
+
+	// Modified navigation keys
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyCtrlRight}); string(got) != "\x1b[1;5C" {
+		t.Fatalf("CtrlRight = %q, want \\x1b[1;5C", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyShiftLeft}); string(got) != "\x1b[1;2D" {
+		t.Fatalf("ShiftLeft = %q, want \\x1b[1;2D", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyUp, Alt: true}); string(got) != "\x1b[1;3A" {
+		t.Fatalf("Alt+Up = %q, want \\x1b[1;3A", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyShiftLeft, Alt: true}); string(got) != "\x1b[1;4D" {
+		t.Fatalf("Alt+Shift+Left = %q, want \\x1b[1;4D", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyCtrlRight, Alt: true}); string(got) != "\x1b[1;7C" {
+		t.Fatalf("Alt+Ctrl+Right = %q, want \\x1b[1;7C", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyCtrlShiftHome, Alt: true}); string(got) != "\x1b[1;8H" {
+		t.Fatalf("Alt+Ctrl+Shift+Home = %q, want \\x1b[1;8H", got)
+	}
+	if got := KeyToBytes(tea.KeyMsg{Type: tea.KeyCtrlShiftEnd, Alt: true}); string(got) != "\x1b[1;8F" {
+		t.Fatalf("Alt+Ctrl+Shift+End = %q, want \\x1b[1;8F", got)
+	}
+
+	// DECCKM application cursor mode
+	if got := KeyToBytesForMode(tea.KeyMsg{Type: tea.KeyUp}, vt.ModeAppCursor); string(got) != "\x1bOA" {
+		t.Fatalf("AppCursor Up = %q, want \\x1bOA", got)
+	}
+	if got := KeyToBytesForMode(tea.KeyMsg{Type: tea.KeyHome}, vt.ModeAppCursor); string(got) != "\x1bOH" {
+		t.Fatalf("AppCursor Home = %q, want \\x1bOH", got)
+	}
+}
+
+func TestPTYTermAnswersCursorReport(t *testing.T) {
+	var buf bytes.Buffer
+	term := newPTYTerm(&buf, 80, 24)
+	if _, err := term.Write([]byte("\x1b[6n")); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "\x1b[1;1R") {
+		t.Fatalf("cursor report = %q", buf.String())
+	}
+}
+
+func TestMouseToBytes(t *testing.T) {
+	sgrMode := vt.ModeMouseButton | vt.ModeMouseMotion | vt.ModeMouseSgr
+
+	press := tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonLeft}
+	if got := MouseToBytes(press, 12, 5, 80, 24, sgrMode); string(got) != "\x1b[<0;12;5M" {
+		t.Fatalf("SGR left press = %q", got)
+	}
+
+	release := tea.MouseMsg{Action: tea.MouseActionRelease, Button: tea.MouseButtonLeft}
+	if got := MouseToBytes(release, 12, 5, 80, 24, sgrMode); string(got) != "\x1b[<0;12;5m" {
+		t.Fatalf("SGR left release = %q", got)
+	}
+
+	right := tea.MouseMsg{Action: tea.MouseActionPress, Button: tea.MouseButtonRight, Ctrl: true}
+	if got := MouseToBytes(right, 3, 4, 80, 24, sgrMode); string(got) != "\x1b[<18;3;4M" {
+		t.Fatalf("SGR ctrl+right press = %q", got)
+	}
+
+	drag := tea.MouseMsg{Action: tea.MouseActionMotion, Button: tea.MouseButtonLeft}
+	if got := MouseToBytes(drag, 20, 8, 80, 24, sgrMode); string(got) != "\x1b[<32;20;8M" {
+		t.Fatalf("SGR drag = %q", got)
+	}
+
+	// Legacy normal mouse mode (?1000h without ?1006h)
+	normalMode := vt.ModeMouseButton
+	if got := MouseToBytes(press, 1, 1, 80, 24, normalMode); string(got) != "\x1b[M !!" {
+		t.Fatalf("Normal press = %q", got)
+	}
+	if got := MouseToBytes(release, 1, 1, 80, 24, normalMode); string(got) != "\x1b[M#!!" {
+		t.Fatalf("Normal release = %q", got)
+	}
+	// Motion ignored when only ModeMouseButton is set
+	if got := MouseToBytes(drag, 10, 5, 80, 24, normalMode); len(got) != 0 {
+		t.Fatalf("Normal mode should not send motion, got %q", got)
+	}
+
+	// Disabled mouse tracking produces nothing
+	if got := MouseToBytes(press, 1, 1, 80, 24, vt.ModeAltScreen); len(got) != 0 {
+		t.Fatalf("expected empty when mouse tracking disabled, got %q", got)
 	}
 }

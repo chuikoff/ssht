@@ -83,6 +83,7 @@ type hostCheckResultMsg struct {
 
 type allHostsCheckedMsg struct{}
 type updateAvailableMsg struct{ Latest string }
+type updateFinishedMsg struct{ err error }
 
 type FooterBtn struct {
 	Key    string
@@ -129,6 +130,7 @@ type AppModel struct {
 	IsErrorNotif                     bool
 	UpdateLatest                     string // set when GitHub has a newer release; kept in the header
 	updateClick                      bool   // the notification text is the update notice
+	updating                         bool
 	updateBadgeStart, updateBadgeEnd int
 	updateNoteStart, updateNoteLen   int
 
@@ -224,12 +226,15 @@ func (a *AppModel) notify(msg string, isError bool) {
 }
 
 func (a *AppModel) beginUpdate() (tea.Model, tea.Cmd) {
-	if err := launchUpdate(); err != nil {
-		a.notify(fmt.Sprintf("Не удалось запустить обновление: %v", err), true)
+	if a.UpdateLatest == "" || a.updating {
 		return a, nil
 	}
-	a.haltBtop()
-	return a, tea.Quit
+	a.updating = true
+	ver := a.UpdateLatest
+	a.notify("Скачивание обновления...", false)
+	return a, func() tea.Msg {
+		return updateFinishedMsg{err: version.InstallRelease(ver)}
+	}
 }
 
 // haltBtop kills the btop ssh and blocks the last frame from starting it again.
@@ -421,6 +426,16 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		a.updateClick = true
 		return a, nil
 
+	case updateFinishedMsg:
+		a.updating = false
+		if msg.err != nil {
+			a.notify(fmt.Sprintf("Обновление не установлено: %v", msg.err), true)
+			return a, nil
+		}
+		a.haltBtop()
+		a.notify("Обновление установлено. Перезапустите SSHT.", false)
+		return a, tea.Quit
+
 	case sshExitedMsg:
 		if msg.err != nil {
 			a.notify(fmt.Sprintf("SSH сессия завершена с ошибкой: %v", msg.err), true)
@@ -543,7 +558,14 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				active.ScrollOffset = 0
 			}
 
-			data := session.KeyToBytes(msg)
+			var termMode vt.ModeFlag
+			if active != nil && active.VT != nil {
+				active.VT.Lock()
+				termMode = active.VT.Mode()
+				active.VT.Unlock()
+			}
+
+			data := session.KeyToBytesForMode(msg, termMode)
 			if len(data) > 0 {
 				_ = a.SessionMgr.WriteActive(data)
 			}
@@ -655,66 +677,8 @@ func (a *AppModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if a.ViewMode == ViewModeTerminal {
-		// Mouse wheel scrolling inside terminal
-		if msg.Button == tea.MouseButtonWheelUp {
-			if msg.Y >= 1 && msg.Y <= a.Height-2 {
-				active := a.SessionMgr.GetActive()
-				if active != nil && active.VT != nil {
-					active.VT.Lock()
-					mode := active.VT.Mode()
-					sbLen := active.VT.ScrollbackLen()
-					active.VT.Unlock()
-
-					if mode&vt.ModeAltScreen != 0 {
-						// Fullscreen interactive app (vim, less, htop, mc, nano)
-						if mode&vt.ModeMouseMask != 0 {
-							_ = a.SessionMgr.WriteActive([]byte(fmt.Sprintf("\x1b[<64;%d;%dM", msg.X+1, msg.Y)))
-						} else {
-							_ = a.SessionMgr.WriteActive([]byte("\x1b[A\x1b[A\x1b[A"))
-						}
-					} else {
-						// Standard shell (bash, zsh, cmd): scroll terminal scrollback buffer!
-						if sbLen > 0 {
-							active.ScrollOffset += 3
-							if active.ScrollOffset > sbLen {
-								active.ScrollOffset = sbLen
-							}
-						}
-					}
-				}
-				return a, nil
-			}
-		} else if msg.Button == tea.MouseButtonWheelDown {
-			if msg.Y >= 1 && msg.Y <= a.Height-2 {
-				active := a.SessionMgr.GetActive()
-				if active != nil && active.VT != nil {
-					active.VT.Lock()
-					mode := active.VT.Mode()
-					active.VT.Unlock()
-
-					if mode&vt.ModeAltScreen != 0 {
-						// Fullscreen interactive app
-						if mode&vt.ModeMouseMask != 0 {
-							_ = a.SessionMgr.WriteActive([]byte(fmt.Sprintf("\x1b[<65;%d;%dM", msg.X+1, msg.Y)))
-						} else {
-							_ = a.SessionMgr.WriteActive([]byte("\x1b[B\x1b[B\x1b[B"))
-						}
-					} else {
-						// Standard shell: scroll down towards active prompt
-						if active.ScrollOffset > 0 {
-							active.ScrollOffset -= 3
-							if active.ScrollOffset < 0 {
-								active.ScrollOffset = 0
-							}
-						}
-					}
-				}
-				return a, nil
-			}
-		}
-
 		// Click on collapsed top bar (Y == 0)
-		if msg.Y == 0 {
+		if msg.Y == 0 && !a.Selection.Selecting {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				if a.hitUpdate(msg.X, msg.Y) {
 					return a.beginUpdate()
@@ -731,7 +695,7 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		}
 
 		// Click on bottom session tabs bar (Y >= a.Height - 1)
-		if msg.Y >= a.Height-1 {
+		if msg.Y >= a.Height-1 && !a.Selection.Selecting {
 			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
 				for _, z := range a.TerminalTabZones {
 					if msg.X >= z.StartX && msg.X <= z.EndX {
@@ -788,13 +752,70 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			return a, nil
 		}
 
+		active := a.SessionMgr.GetActive()
+		var mode vt.ModeFlag
+		var cols, rows, sbLen int
+		if active != nil && active.VT != nil {
+			active.VT.Lock()
+			mode = active.VT.Mode()
+			cols, rows = active.VT.Size()
+			sbLen = active.VT.ScrollbackLen()
+			active.VT.Unlock()
+		}
+
+		// Forward all mouse events to remote TUI apps (mc, htop, btop, vim, tmux, etc.) when mouse tracking is active.
+		// Holding Shift bypasses mouse tracking for local selection/copy/paste, matching standard terminals.
+		if active != nil && active.VT != nil && mode&vt.ModeMouseMask != 0 && !msg.Shift && !a.Selection.Selecting && msg.Y >= 1 && msg.Y <= a.Height-2 {
+			if msg.Action == tea.MouseActionPress && a.Selection.Active {
+				a.Selection = session.SelectionRange{}
+			}
+			if data := session.MouseToBytes(msg, msg.X+1, msg.Y, cols, rows, mode); len(data) > 0 {
+				_ = a.SessionMgr.WriteActive(data)
+			}
+			return a, nil
+		}
+
+		// Mouse wheel scrolling inside terminal (when app mouse tracking is off or Shift is held)
+		if msg.Button == tea.MouseButtonWheelUp && msg.Y >= 1 && msg.Y <= a.Height-2 {
+			if active != nil && active.VT != nil {
+				if mode&vt.ModeAltScreen != 0 {
+					seq := "\x1b[A\x1b[A\x1b[A"
+					if mode&vt.ModeAppCursor != 0 {
+						seq = "\x1bOA\x1bOA\x1bOA"
+					}
+					_ = a.SessionMgr.WriteActive([]byte(seq))
+				} else if sbLen > 0 {
+					active.ScrollOffset += 3
+					if active.ScrollOffset > sbLen {
+						active.ScrollOffset = sbLen
+					}
+				}
+			}
+			return a, nil
+		} else if msg.Button == tea.MouseButtonWheelDown && msg.Y >= 1 && msg.Y <= a.Height-2 {
+			if active != nil && active.VT != nil {
+				if mode&vt.ModeAltScreen != 0 {
+					seq := "\x1b[B\x1b[B\x1b[B"
+					if mode&vt.ModeAppCursor != 0 {
+						seq = "\x1bOB\x1bOB\x1bOB"
+					}
+					_ = a.SessionMgr.WriteActive([]byte(seq))
+				} else if active.ScrollOffset > 0 {
+					active.ScrollOffset -= 3
+					if active.ScrollOffset < 0 {
+						active.ScrollOffset = 0
+					}
+				}
+			}
+			return a, nil
+		}
+
 		// Terminal content area (Y >= 1 && Y <= a.Height - 2)
 		// 1. Right Click:
 		// - If text is currently selected: COPY selection to clipboard and CLEAR selection (do NOT paste!)
 		// - If no text is selected: PASTE from clipboard into active SSH session
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonRight {
 			if a.Selection.Active {
-				active := a.SessionMgr.GetActive()
 				if active != nil && active.VT != nil {
 					text := session.ExtractSelectedText(active.VT, a.Selection, active.ScrollOffset)
 					if len(strings.TrimSpace(text)) > 0 {
@@ -807,7 +828,6 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 
 			// No selection: paste from clipboard into active SSH session
-			active := a.SessionMgr.GetActive()
 			if active != nil {
 				text, err := clipboard.ReadAll()
 				if err == nil && len(text) > 0 {
@@ -862,7 +882,6 @@ func (a *AppModel) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 				// Single click without drag: clear selection
 				a.Selection.Active = false
 			} else {
-				active := a.SessionMgr.GetActive()
 				if active != nil && active.VT != nil {
 					text := session.ExtractSelectedText(active.VT, a.Selection, active.ScrollOffset)
 					if len(strings.TrimSpace(text)) > 0 {
@@ -1367,9 +1386,7 @@ func (a *AppModel) handleBtopKeys(msg tea.KeyMsg) (tea.Model, tea.Cmd, bool) {
 	case "ctrl+a":
 		a.Btop.FocusTerm = false
 	default:
-		if b := session.KeyToBytes(msg); len(b) > 0 {
-			a.Btop.Write(b)
-		}
+		a.Btop.WriteKey(msg)
 	}
 	return a, nil, true
 }
@@ -1820,7 +1837,7 @@ func (a *AppModel) View() string {
 		return fmt.Sprintf("%s\n%s\n%s", headerLine, termBox, footerLine)
 	}
 
-	// 1. Header (Title + Version + Active Tunnels Counter + Clickable Tabs)
+	// 1. Header (Title + Version + active sessions/tunnels + Clickable Tabs)
 	a.updateBadgeStart, a.updateBadgeEnd = 0, 0
 	a.updateNoteStart, a.updateNoteLen = -1, 0
 	var headerSb strings.Builder
@@ -1829,11 +1846,8 @@ func (a *AppModel) View() string {
 	headerSb.WriteString(" ")
 	curX := utf8.RuneCountInString(titleText) + 3
 
-	activeCount := a.Manager.ActiveCount()
-	totalCount := len(a.Manager.GetTunnels())
-	badgeText := fmt.Sprintf("○ 0/%d АКТИВНО", totalCount)
-	if activeCount > 0 {
-		badgeText = fmt.Sprintf("● %d/%d АКТИВНО", activeCount, totalCount)
+	badgeText, badgeOn := formatActiveBadge(a.SessionMgr.Count(), a.Manager.ActiveCount(), len(a.Manager.GetTunnels()))
+	if badgeOn {
 		headerSb.WriteString(ActiveCountBadge.Render(badgeText))
 	} else {
 		headerSb.WriteString(InactiveCountBadge.Render(badgeText))
@@ -2093,6 +2107,28 @@ func (a *AppModel) connectExternalHost(host *sshconfig.HostConfig) tea.Cmd {
 		}
 		return sshExitedMsg{err: err}
 	})
+}
+
+// formatActiveBadge is the header fraction. Open SSH sessions count with running tunnels.
+func formatActiveBadge(openSessions, activeTunnels, totalTunnels int) (string, bool) {
+	if openSessions < 0 {
+		openSessions = 0
+	}
+	if activeTunnels < 0 {
+		activeTunnels = 0
+	}
+	if totalTunnels < 0 {
+		totalTunnels = 0
+	}
+	n := openSessions + activeTunnels
+	den := totalTunnels
+	if den < n {
+		den = n
+	}
+	if n > 0 {
+		return fmt.Sprintf("● %d/%d АКТИВНО", n, den), true
+	}
+	return fmt.Sprintf("○ 0/%d АКТИВНО", den), false
 }
 
 func (a *AppModel) renderCollapsedHeader(width int) (string, []ButtonZone) {

@@ -633,3 +633,34 @@ Match host other
 		t.Errorf("Expected 'Match host other' to be PRESERVED, but missing in:\n%s", result)
 	}
 }
+
+func TestWriteAtomicKeepsDirectoryTarget(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config")
+	if err := os.Mkdir(target, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAtomic(target, []byte("x"), 0600); err == nil {
+		t.Fatal("rename onto a directory must fail")
+	}
+	info, err := os.Stat(target)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("directory target was destroyed: %v", err)
+	}
+	left, err := filepath.Glob(filepath.Join(dir, "*.tmp.*"))
+	if err != nil || len(left) != 0 {
+		t.Fatalf("temp left behind: %v %v", left, err)
+	}
+
+	file := filepath.Join(dir, "ok")
+	if err := os.WriteFile(file, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteAtomic(file, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(file)
+	if err != nil || string(got) != "new" {
+		t.Fatalf("replace: %q %v", got, err)
+	}
+}

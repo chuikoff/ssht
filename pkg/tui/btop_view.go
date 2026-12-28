@@ -1,12 +1,12 @@
 package tui
 
 import (
-	"fmt"
 	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 	"sshtunnels/pkg/session"
+	"sshtunnels/pkg/session/vt"
 	"sshtunnels/pkg/sshconfig"
 )
 
@@ -158,6 +158,16 @@ func (v *BtopView) Write(b []byte) {
 		return
 	}
 	_ = v.term.Write(b)
+}
+
+// WriteKey encodes a Bubble Tea KeyMsg using the remote terminal's mode and writes it to the PTY.
+func (v *BtopView) WriteKey(msg tea.KeyMsg) {
+	if v.term == nil {
+		return
+	}
+	if b := session.KeyToBytesForMode(msg, v.term.VTMode()); len(b) > 0 {
+		_ = v.term.Write(b)
+	}
 }
 
 func (v *BtopView) layoutScroll(n, page int) {
@@ -389,44 +399,25 @@ func (v *BtopView) writeMouse(msg tea.MouseMsg) {
 	}
 	x := msg.X - v.TermX + 1
 	y := msg.Y - v.OriginY + 1
-	if x < 1 {
-		x = 1
-	}
-	if y < 1 {
-		y = 1
-	}
-	if x > v.TermCols {
-		x = v.TermCols
-	}
-	if y > v.TermRows {
-		y = v.TermRows
-	}
-	if !v.term.Mouse() {
+	mode := v.term.VTMode()
+	if mode&vt.ModeMouseMask == 0 {
 		switch msg.Button {
 		case tea.MouseButtonWheelUp:
-			_ = v.term.Write([]byte("\x1b[A\x1b[A\x1b[A"))
+			seq := "\x1b[A\x1b[A\x1b[A"
+			if mode&vt.ModeAppCursor != 0 {
+				seq = "\x1bOA\x1bOA\x1bOA"
+			}
+			_ = v.term.Write([]byte(seq))
 		case tea.MouseButtonWheelDown:
-			_ = v.term.Write([]byte("\x1b[B\x1b[B\x1b[B"))
+			seq := "\x1b[B\x1b[B\x1b[B"
+			if mode&vt.ModeAppCursor != 0 {
+				seq = "\x1bOB\x1bOB\x1bOB"
+			}
+			_ = v.term.Write([]byte(seq))
 		}
 		return
 	}
-	btn := 0
-	end := "M"
-	switch msg.Button {
-	case tea.MouseButtonWheelUp:
-		btn = 64
-	case tea.MouseButtonWheelDown:
-		btn = 65
-	case tea.MouseButtonLeft:
-		btn = 0
-		if msg.Action == tea.MouseActionRelease {
-			end = "m"
-		}
-	default:
-		return
+	if data := session.MouseToBytes(msg, x, y, v.TermCols, v.TermRows, mode); len(data) > 0 {
+		_ = v.term.Write(data)
 	}
-	if msg.Action == tea.MouseActionMotion {
-		btn += 32
-	}
-	_ = v.term.Write([]byte(fmt.Sprintf("\x1b[<%d;%d;%d%s", btn, x, y, end)))
 }

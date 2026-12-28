@@ -2,12 +2,18 @@ package session
 
 import (
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
 
 	"sshtunnels/pkg/session/vt"
 )
+
+// newPTYTerm is the emulator for an ssh PTY. w receives replies such as cursor reports.
+func newPTYTerm(w io.Writer, cols, rows int) vt.Terminal {
+	return vt.New(vt.WithSize(cols, rows), vt.WithWriter(w))
+}
 
 // SessionManager manages embedded SSH and shell sessions.
 type SessionManager struct {
@@ -68,7 +74,7 @@ func (sm *SessionManager) StartSession(alias, target string, cols, rows int) (*S
 		return nil, fmt.Errorf("ошибка запуска SSH PTY: %w", err)
 	}
 
-	vt := vt.New(vt.WithSize(cols, rows))
+	vt := newPTYTerm(ptyDev, cols, rows)
 
 	id := fmt.Sprintf("sess_%d", time.Now().UnixNano())
 	sess := &Session{
